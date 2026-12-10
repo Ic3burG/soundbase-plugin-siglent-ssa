@@ -12,8 +12,13 @@ export const IDLE_RESTORE_MS = 10_000;
 
 const DEFAULT_PORT = 5025;
 
-/** Devices currently open, by id. Discovery returns these without probing. */
-const openDevices = new Map();
+/**
+ * Sessions open or opening, by "host:port" (device ids can be host-chosen,
+ * so the address is the key). Each holds a promise of the model once it is
+ * known. Discovery reports these without probing.
+ */
+const openSessions = new Map();
+const addressKey = (host, port) => `${host}:${port}`;
 
 const deviceFor = (host, port, model) => ({
   id: `net:${host}:${port}`,
@@ -43,8 +48,11 @@ function parseAddresses(raw) {
 export async function discoverDevices(pluginConfig = {}) {
   const found = await Promise.all(
     parseAddresses(pluginConfig.addresses).map(async ({ host, port }) => {
-      const open = openDevices.get(`net:${host}:${port}`);
-      if (open) return open;
+      const session = openSessions.get(addressKey(host, port));
+      if (session) {
+        const model = await session.model;
+        return model ? deviceFor(host, port, model) : null;
+      }
       const identity = await probe({ host, port });
       if (!identity || !isSupportedModel(identity)) return null;
       return deviceFor(host, port, identity.model);
@@ -91,6 +99,7 @@ class SsaAdapter {
     this.restored = false;
     this.#loop = null;
     this.#fatalReported = false;
+    this.#session = null;
   }
 
   /** true while a sweep loop is running */
@@ -100,6 +109,7 @@ class SsaAdapter {
 
   #loop;
   #fatalReported;
+  #session;
   #idleTimer = null;
   #closing = null;
   // Applying, re-taking and restoring each span several lock blocks, so they
@@ -128,11 +138,25 @@ class SsaAdapter {
         replyTimeoutMs: this.options.replyTimeoutMs,
       }),
     });
+    // registered before the first byte, so discovery never probes an
+    // analyzer this session is opening (it serves one session at a time)
+    let identified;
+    const session = { model: new Promise((resolve) => (identified = resolve)) };
+    openSessions.set(addressKey(this.host, this.port), session);
+    this.#session = session;
+    const fail = (err) => {
+      client.close();
+      this.#unregister();
+      identified(null);
+      return err;
+    };
     try {
       await client.connect();
     } catch {
-      throw new Error(
-        `could not reach ${this.host}:${this.port} — check the analyzer is on and LAN is enabled`
+      throw fail(
+        new Error(
+          `could not reach ${this.host}:${this.port} — check the analyzer is on and LAN is enabled`
+        )
       );
     }
     let identity;
@@ -143,16 +167,15 @@ class SsaAdapter {
           `${this.host}:${this.port} is a ${identity.manufacturer} ${identity.model}, not an SSA3021X`
         );
       }
+      identified(identity.model);
       this.limits = modelLimits(identity.model);
       this.snapshot = await readState(client);
     } catch (err) {
-      client.close();
-      throw err;
+      throw fail(err);
     }
 
     this.client = client;
     client.onFatal = (err) => this.#fatal(err);
-    openDevices.set(this.device.id, this.device);
 
     const l = this.limits;
     return {
@@ -311,9 +334,10 @@ class SsaAdapter {
           await this.#restoreUserView();
         }
       });
-      this.#unregister();
       c?.close();
       this.client = null;
+      // last: discovery may probe the address again once the socket is gone
+      this.#unregister();
     })();
     return this.#closing;
   }
@@ -469,7 +493,8 @@ class SsaAdapter {
 
   /** Report a dead transport to the shell once per open. */
   #fatal(cause) {
-    this.#unregister();
+    // stays registered: the shell closes a failed adapter, and close()
+    // unregisters it once the socket is gone
     // a socket dying while we close it is not news to the shell
     if (this.#fatalReported || this.#closing) return;
     this.#fatalReported = true;
@@ -483,8 +508,10 @@ class SsaAdapter {
   }
 
   #unregister() {
-    if (openDevices.get(this.device.id) === this.device) {
-      openDevices.delete(this.device.id);
+    const key = addressKey(this.host, this.port);
+    if (this.#session && openSessions.get(key) === this.#session) {
+      openSessions.delete(key);
     }
+    this.#session = null;
   }
 }

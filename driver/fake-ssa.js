@@ -79,6 +79,7 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02, sweepOverrunS 
   const rejected = new Set();
   const stuck = new Set();
   const garbled = new Set();
+  const held = new Map();
   const commands = [];
   const sockets = new Set();
   const timers = new Set();
@@ -153,6 +154,11 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02, sweepOverrunS 
         commands.push(line);
         chain = chain.then(async () => {
           let reply = await handle(line);
+          const holdMs = held.get(line.toUpperCase());
+          if (holdMs !== undefined) {
+            held.delete(line.toUpperCase());
+            await sleep(holdMs);
+          }
           if (reply !== undefined && garbled.delete(line.toUpperCase())) {
             reply = 'garbage';
           }
@@ -184,6 +190,10 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02, sweepOverrunS 
     /** the next reply to this query (e.g. '*OPC?') is the line "garbage" */
     garbleOnce(query) {
       garbled.add(query.toUpperCase());
+    },
+    /** the next reply to this query comes `ms` late (and holds back later ones) */
+    holdOnce(query, ms) {
+      held.set(query.toUpperCase(), ms);
     },
     /** write 1 MiB + 1 byte with no line end, to test the client's cap */
     sendOversizeLine() {

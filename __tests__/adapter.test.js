@@ -168,6 +168,45 @@ test('close() unregisters the device, closes the socket, and is idempotent', asy
   }
 });
 
+test('discovery does not probe an open hand-added device (host-chosen id)', async () => {
+  const other = await startFakeSsa();
+  const address = `127.0.0.1:${other.port}`;
+  const idns = () => other.commands.filter((c) => c.includes('*IDN?')).length;
+  const adapter = createSpectrumAnalyzerAdapter(
+    { id: 'dev:1', config: { host: '127.0.0.1', port: other.port } },
+    {}
+  );
+  try {
+    await adapter.open();
+    const afterOpen = idns();
+    const found = await discoverDevices({ addresses: address });
+    assert.equal(found.length, 1);
+    assert.equal(idns(), afterOpen, 'discovery sent *IDN? to an open device');
+  } finally {
+    await adapter.close();
+    await other.close();
+  }
+});
+
+test('discovery does not probe a device while it is opening', async () => {
+  const other = await startFakeSsa();
+  const address = `127.0.0.1:${other.port}`;
+  const idns = () => other.commands.filter((c) => c.includes('*IDN?')).length;
+  const adapter = directAdapter(other, {});
+  try {
+    other.holdOnce(':SENS:FREQ:STAR?', 200); // the snapshot is slow
+    const opening = adapter.open();
+    await sleep(50);
+    const found = await discoverDevices({ addresses: address });
+    await opening;
+    assert.equal(found.length, 1);
+    assert.equal(idns(), 1, 'discovery probed a device that was opening');
+  } finally {
+    await adapter.close();
+    await other.close();
+  }
+});
+
 const configure = (body) => request('POST', `${DEVICE_PATH}/configuration`, body);
 
 test('applyConfig: an RBW never set comes back as resolved.rbwHz', async () => {
