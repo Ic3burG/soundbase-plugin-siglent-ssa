@@ -38,6 +38,9 @@ const request = async (method, path, body) => {
 await request('PUT', '/config', { values: { addresses: ADDRESS } });
 
 test.after(async () => {
+  // release the device before its analyzer goes away, or the shell reports a
+  // fatal transport error at teardown
+  await request('DELETE', DEVICE_PATH);
   await handle.close();
   await fake.close();
 });

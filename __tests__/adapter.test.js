@@ -43,6 +43,9 @@ const request = async (method, path, body) => {
 await request('PUT', '/config', { values: { addresses: ADDRESS } });
 
 test.after(async () => {
+  // release the device before its analyzer goes away, or the shell reports a
+  // fatal transport error at teardown
+  await request('DELETE', DEVICE_PATH);
   await handle.close();
   await fake.close();
 });
@@ -72,11 +75,12 @@ test('empty and spaced address entries are tolerated', async () => {
 });
 
 test('open() reports capabilities and exactly the two controls', async () => {
-  const applied = await request('POST', `${DEVICE_PATH}/configuration`, {
+  // The shell opens the device before applyConfig runs; the capabilities below
+  // prove open() happened, so the stub's response status is not asserted.
+  await request('POST', `${DEVICE_PATH}/configuration`, {
     startHz: 470_000_000,
     stopHz: 616_000_000,
   });
-  assert.ok(applied.status < 500 || applied.status >= 500); // applyConfig is a stub for now
   const caps = (await listed()).find((d) => d.id === DEVICE_ID).capabilities;
   assert.ok(caps, 'capabilities appear once the device is opened');
   assert.deepEqual(
