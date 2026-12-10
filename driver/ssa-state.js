@@ -24,8 +24,9 @@ async function read(c) {
 
 // Order matters: preamp, then attenuation, then ref level (the analyzer caps
 // the ref level while the preamp is on and keeps the capped value after);
-// continuous sweep last so nothing restarts mid-change.
-async function apply(c, s) {
+// continuous sweep last so nothing restarts mid-change. *OPC? may then wait
+// out a whole sweep, so callers pass a timeout based on the sweep time.
+async function apply(c, s, { opcTimeoutMs } = {}) {
   await c.write(`:SENS:FREQ:STAR ${s.startHz}`);
   await c.write(`:SENS:FREQ:STOP ${s.stopHz}`);
   await c.write(`:SENS:BWID:RES:AUTO ${onOff(s.rbwAuto)}`);
@@ -43,12 +44,13 @@ async function apply(c, s) {
   await c.write(`:SENS:DET:TRAC1 ${s.detector}`);
   await c.write(`:TRAC1:MODE ${s.traceMode}`);
   await c.write(`:INIT:CONT ${onOff(s.continuous)}`);
-  await c.opc();
+  await c.opc({ timeoutMs: opcTimeoutMs });
 }
 
 export const readState = (client) => client.exclusive(() => read(client));
 
-export const applyState = (client, s) => client.exclusive(() => apply(client, s));
+export const applyState = (client, s, options) =>
+  client.exclusive(() => apply(client, s, options));
 
 const close = (a, b) => Math.abs(a - b) <= 1e-8 * Math.max(Math.abs(a), Math.abs(b), 1);
 
@@ -83,12 +85,12 @@ export function stateDifferences(expected, actual) {
 }
 
 /** Apply, read back and compare; one retry. Returns what still differs. */
-export function restoreState(client, s) {
+export function restoreState(client, s, options) {
   return client.exclusive(async () => {
-    await apply(client, s);
+    await apply(client, s, options);
     let diffs = stateDifferences(s, await read(client));
     if (diffs.length === 0) return diffs;
-    await apply(client, s);
+    await apply(client, s, options);
     diffs = stateDifferences(s, await read(client));
     return diffs;
   });

@@ -112,6 +112,15 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02, sweepOverrunS 
       case ':INIT:IMM':
         sweepStartedAt = Date.now();
         return;
+      case ':INIT:CONT': {
+        // a change of sweep mode leaves a sweep to finish (worst case: one
+        // just started), and *OPC? waits for it
+        const [field, parse] = settings[key];
+        if (stuck.has(field) || rejected.delete(field)) return;
+        state[field] = parse(arg ?? '');
+        sweepStartedAt = Date.now();
+        return;
+      }
       case '*OPC?': {
         const wait = sweepStartedAt + (sweepTimeS + sweepOverrunS) * 1000 - Date.now();
         if (wait > 0) await sleep(wait);

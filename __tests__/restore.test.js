@@ -9,8 +9,8 @@ import { createSpectrumAnalyzerAdapter } from '../adapter.js';
 
 const SB_SPAN = { startHz: 470e6, stopHz: 616e6 };
 
-async function setup(t, { before } = {}) {
-  const fake = await startFakeSsa();
+async function setup(t, { before, fakeOptions, options } = {}) {
+  const fake = await startFakeSsa(fakeOptions);
   before?.(fake);
   const log = [];
   const adapter = createSpectrumAnalyzerAdapter(
@@ -19,7 +19,7 @@ async function setup(t, { before } = {}) {
       transport: { kind: 'network', host: '127.0.0.1', port: fake.port },
     },
     {},
-    { idleRestoreMs: 50, log: (m) => log.push(m) }
+    { idleRestoreMs: 50, log: (m) => log.push(m), ...options }
   );
   let fatal = 0;
   adapter.onFatal = () => fatal++;
@@ -261,4 +261,23 @@ test('a reclaim that fails part-way is given back by the idle timer', async (t) 
   );
   assert.equal(fake.state.startHz, 88e6);
   assert.equal(fake.state.stopHz, 108e6);
+});
+
+test('apply and restore wait out a user sweep longer than the reply timeout', async (t) => {
+  // *OPC? after :INIT:CONT OFF/ON waits for a 0.4 s sweep; replies time out
+  // after 150 ms, so only a sweep-time-based *OPC? timeout gets through
+  const { fake, adapter, log, fatals } = await setup(t, {
+    before: userSpan,
+    fakeOptions: { sweepTimeS: 0.4 },
+    options: { replyTimeoutMs: 150, opcSlackMs: 200 },
+  });
+  await adapter.applyConfig(SB_SPAN);
+  assert.equal(fake.state.continuous, false);
+  await waitFor(
+    () => fake.state.continuous === true && fake.commands.at(-1) === ':INIT:CONT?'
+  );
+  assert.equal(fake.state.startHz, 88e6);
+  assert.equal(fake.state.stopHz, 108e6);
+  assert.equal(fatals(), 0);
+  assert.deepEqual(log, []);
 });

@@ -380,17 +380,19 @@ class SsaAdapter {
     const c = this.client;
     const log = this.options.log;
     this.setupDone = false;
+    // a slow user sweep restarts on :INIT:CONT ON; *OPC? waits for it
+    const opcTimeoutMs = this.#opcTimeoutMs(this.snapshot.sweepTimeS * 1000);
     const resume = () =>
       c.exclusive(async () => {
         await c.write(':INIT:CONT ON');
-        await c.opc();
+        await c.opc({ timeoutMs: opcTimeoutMs });
       });
     try {
       if (isLeftoverSnapshot(this.snapshot)) {
         await resume();
         return;
       }
-      const diffs = await restoreState(c, this.snapshot);
+      const diffs = await restoreState(c, this.snapshot, { opcTimeoutMs });
       if (diffs.length > 0) {
         log(`restore incomplete: ${diffs.join('; ')}`);
         await resume();
@@ -484,7 +486,14 @@ class SsaAdapter {
       };
       resolved.sweepTimeMs = Math.round((await c.number(':SENS:SWE:TIME?')) * 1000);
       effective.resolved = resolved;
-      await c.opc();
+      // the setup's :INIT:CONT OFF may leave the user's (slow) sweep to finish
+      await c.opc({
+        timeoutMs: this.#opcTimeoutMs(
+          this.snapshot.sweepTimeS * 1000,
+          this.effective?.resolved?.sweepTimeMs ?? 0,
+          resolved.sweepTimeMs
+        ),
+      });
 
       this.setupDone = true;
       this.desired = desired;
@@ -517,6 +526,12 @@ class SsaAdapter {
     } catch (err) {
       this.options.log(`onWarnings threw: ${err?.message ?? err}`);
     }
+  }
+
+  /** *OPC? may wait out a whole sweep: twice the longest one, plus slack. */
+  #opcTimeoutMs(...sweepTimesMs) {
+    const longest = Math.max(0, ...sweepTimesMs.filter(Number.isFinite));
+    return longest * 2 + this.options.opcSlackMs;
   }
 
   /** Report a dead transport to the shell once per open. */
