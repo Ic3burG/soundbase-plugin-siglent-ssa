@@ -8,6 +8,7 @@ import net from 'node:net';
 
 const CONNECT_TIMEOUT_MS = 3_000;
 const TRACE_POINTS = 751;
+const MAX_BUFFER = 1_048_576; // 1 MiB without a line end
 
 /** Parse a SCPI number; null for non-finite or the 9.9E37 "not a number". */
 export function parseScpiNumber(text) {
@@ -50,6 +51,7 @@ export class SsaClient {
   #buffered = '';
   #pending = [];
   #lock = Promise.resolve();
+  #dead = false;
 
   constructor({ host, port, replyTimeoutMs = 5_000 }) {
     this.host = host;
@@ -60,6 +62,7 @@ export class SsaClient {
   }
 
   async connect() {
+    if (this.#socket) throw new Error('already connected');
     const socket = await new Promise((resolve, reject) => {
       const s = net.createConnection({ host: this.host, port: this.port });
       const timer = setTimeout(() => {
@@ -79,23 +82,28 @@ export class SsaClient {
       });
     });
     this.#socket = socket;
+    this.#dead = false;
+    this.#buffered = '';
     socket.setEncoding('utf8');
     socket.on('data', (chunk) => this.#consume(chunk));
+    socket.on('error', (err) => this.#fail(socket, err));
+    socket.on('close', () => this.#fail(socket, null));
+  }
 
-    let dead = false;
-    const die = (err) => {
-      if (dead) return;
-      dead = true;
-      const reason =
-        err ?? new Error(`connection to ${this.host}:${this.port} closed`);
-      for (const w of this.#pending.splice(0)) {
-        clearTimeout(w.timer);
-        w.reject(reason);
-      }
-      this.onFatal?.(reason);
-    };
-    socket.on('error', die);
-    socket.on('close', () => die(null));
+  // One path for every way the transport can die or lose sync: drop the
+  // socket, reject everything in flight, tell the adapter exactly once.
+  #fail(socket, err) {
+    if (socket !== this.#socket || this.#dead) return;
+    this.#dead = true;
+    this.#socket = null;
+    socket.destroy();
+    const reason =
+      err ?? new Error(`connection to ${this.host}:${this.port} closed`);
+    for (const w of this.#pending.splice(0)) {
+      clearTimeout(w.timer);
+      w.reject(reason);
+    }
+    this.onFatal?.(reason);
   }
 
   #consume(chunk) {
@@ -110,18 +118,36 @@ export class SsaClient {
         waiter.resolve(line);
       }
     }
+    if (this.#buffered.length > MAX_BUFFER) {
+      this.#fail(
+        this.#socket,
+        new Error(
+          `reply from ${this.host}:${this.port} exceeded 1 MiB without a line end`
+        )
+      );
+    }
   }
 
   #send(cmd) {
-    if (!this.#socket || this.#socket.destroyed) {
-      throw new Error(`not connected to ${this.host}:${this.port}`);
+    const socket = this.#socket;
+    if (!socket || socket.destroyed || !socket.writable) {
+      return Promise.reject(
+        new Error(`not connected to ${this.host}:${this.port}`)
+      );
     }
-    this.#socket.write(`${cmd}\n`);
+    return new Promise((resolve, reject) => {
+      socket.write(`${cmd}\n`, (err) => {
+        if (err) {
+          this.#fail(socket, err);
+          reject(err);
+        } else resolve();
+      });
+    });
   }
 
   /** Send a command that has no reply. */
-  async write(cmd) {
-    this.#send(cmd);
+  write(cmd) {
+    return this.#send(cmd);
   }
 
   /** Send a query and resolve with its one reply line. */
@@ -130,19 +156,22 @@ export class SsaClient {
     return new Promise((resolve, reject) => {
       const waiter = { resolve, reject, timer: null };
       waiter.timer = setTimeout(() => {
-        // drop the waiter so a late reply is not matched to the next query
-        const i = this.#pending.indexOf(waiter);
-        if (i >= 0) this.#pending.splice(i, 1);
-        reject(new Error(`no reply to "${cmd}" within ${ms}ms`));
+        // A missed reply leaves the stream out of step with our queue, so
+        // the connection cannot be trusted any more: fail it outright.
+        this.#fail(
+          this.#socket,
+          new Error(`no reply to "${cmd}" within ${ms}ms`)
+        );
       }, ms);
       this.#pending.push(waiter);
-      try {
-        this.#send(cmd);
-      } catch (err) {
-        clearTimeout(waiter.timer);
-        this.#pending.splice(this.#pending.indexOf(waiter), 1);
-        reject(err);
-      }
+      this.#send(cmd).catch((err) => {
+        const i = this.#pending.indexOf(waiter);
+        if (i >= 0) {
+          this.#pending.splice(i, 1);
+          clearTimeout(waiter.timer);
+          reject(err);
+        }
+      });
     });
   }
 
@@ -190,8 +219,9 @@ export class SsaClient {
 
   close() {
     this.onFatal = null; // a close we asked for is not a fatal error
-    this.#socket?.destroy();
+    const socket = this.#socket;
     this.#socket = null;
+    socket?.destroy();
   }
 }
 

@@ -112,10 +112,49 @@ test('close() is not fatal', async () => {
   assert.equal(fatal, 0);
 });
 
-test('a timed-out query rejects and leaves the client usable', () =>
+test('a timed-out query is fatal: rejects, fires onFatal once, then not connected', () =>
   withFake(async (client) => {
+    let fatal = 0;
+    client.onFatal = () => fatal++;
     await assert.rejects(client.query('FOO?', { timeoutMs: 20 }), /no reply/);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(fatal, 1);
+    await assert.rejects(client.query('*IDN?'), /not connected/);
+    await assert.rejects(client.write(':INIT:IMM'), /not connected/);
+  }));
+
+test('a timeout rejects every pending query', () =>
+  withFake(async (client) => {
+    client.onFatal = () => {};
+    const a = client.query('FOO?', { timeoutMs: 20 });
+    const b = client.query('BAR?', { timeoutMs: 5000 });
+    await assert.rejects(a, /no reply/);
+    await assert.rejects(b, /no reply/);
+  }));
+
+test('write on a dead socket rejects and fires onFatal', () =>
+  withFake(async (client, fake) => {
+    let fatal = 0;
+    client.onFatal = () => fatal++;
+    fake.dropConnections();
+    await new Promise((r) => setTimeout(r, 50));
+    await assert.rejects(client.write(':INIT:IMM'));
+    assert.equal(fatal, 1);
+  }));
+
+test('connect twice throws', () =>
+  withFake(async (client) => {
+    await assert.rejects(client.connect(), /already connected/);
     assert.equal((await client.identify()).model, 'SSA3021X');
+  }));
+
+test('an oversized reply without a line end is fatal', () =>
+  withFake(async (client, fake) => {
+    const fatal = new Promise((resolve) => (client.onFatal = resolve));
+    fake.sendOversizeLine();
+    const err = await fatal;
+    assert.match(err.message, /exceeded 1 MiB without a line end/);
+    assert.match(err.message, /127\.0\.0\.1:/);
   }));
 
 test('exclusive blocks never interleave', () =>

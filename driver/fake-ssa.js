@@ -109,6 +109,10 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02 } = {}) {
     port: server.address().port,
     state,
     commands,
+    /** write 1 MiB + 1 byte with no line end, to test the client's cap */
+    sendOversizeLine() {
+      for (const s of sockets) s.write('x'.repeat(1_048_577));
+    },
     dropConnections() {
       for (const s of sockets) s.destroy();
     },
