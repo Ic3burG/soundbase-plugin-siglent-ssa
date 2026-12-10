@@ -343,8 +343,9 @@ function directAdapter(other, options) {
   );
 }
 
-test('sweeping: a sweep slower than the reply timeout still completes', async () => {
-  const slow = await startFakeSsa({ sweepTimeS: 0.3 });
+test('sweeping: a sweep slower than the reply timeout and its reported time still completes (2x bound)', async () => {
+  // reports 0.3 s but takes ~0.5 s: only 2x sweep time + slack (650 ms) covers it
+  const slow = await startFakeSsa({ sweepTimeS: 0.3, sweepOverrunS: 0.2 });
   const adapter = directAdapter(slow, { replyTimeoutMs: 100, opcSlackMs: 50 });
   let fatal = 0;
   let failNow;
@@ -357,7 +358,17 @@ test('sweeping: a sweep slower than the reply timeout still completes', async ()
     await adapter.open();
     await adapter.applyConfig({ startHz: 470e6, stopHz: 616e6 });
     const got = new Promise((resolve) => adapter.startSweep(resolve));
-    const trace = await Promise.race([got, failed, sleep(3_000).then(() => { throw new Error('no trace in 3s'); })]);
+    const guard = new AbortController();
+    const bound = sleep(3_000, null, { signal: guard.signal }).then(() => {
+      throw new Error('no trace in 3s');
+    });
+    bound.catch(() => {});
+    let trace;
+    try {
+      trace = await Promise.race([got, failed, bound]);
+    } finally {
+      guard.abort();
+    }
     assert.equal(trace.length, 751);
     assert.equal(fatal, 0);
   } finally {

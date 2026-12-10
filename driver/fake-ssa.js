@@ -16,7 +16,7 @@ const sci = (v) =>
     .replace(/e([+-])(\d)$/, 'E$10$2')
     .replace(/e/, 'E');
 
-export async function startFakeSsa({ port = 0, sweepTimeS = 0.02 } = {}) {
+export async function startFakeSsa({ port = 0, sweepTimeS = 0.02, sweepOverrunS = 0 } = {}) {
   const state = {
     idn: 'Siglent Technologies,SSA3021X,SSA3XFAKE00001,3.2.2.5.1R1',
     startHz: 470e6,
@@ -111,7 +111,7 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02 } = {}) {
         sweepStartedAt = Date.now();
         return;
       case '*OPC?': {
-        const wait = sweepStartedAt + sweepTimeS * 1000 - Date.now();
+        const wait = sweepStartedAt + (sweepTimeS + sweepOverrunS) * 1000 - Date.now();
         if (wait > 0) await sleep(wait);
         return '1';
       }
