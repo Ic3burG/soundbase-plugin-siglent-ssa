@@ -47,9 +47,11 @@ Mac.
     analyzer limits the ref level to −40 dBm or less.
   - **Input attenuation**, empty for auto. Raise it if strong local
     transmitters overload the analyzer.
-- Values the analyzer can't take (an RBW between steps, a ref level out of
-  range) are snapped to what it accepts, and SoundBase shows what is really in
-  force.
+- Values the analyzer can't take are snapped to what it accepts. SoundBase
+  shows the RBW, span and controls the analyzer really settled on. The ref
+  level is the exception: SoundBase may keep showing the value you asked for
+  (with the preamp on, the analyzer caps it at −40 dBm), so when the analyzer
+  is at a different ref level the plugin says so in a device warning.
 
 ## Giving the analyzer back
 

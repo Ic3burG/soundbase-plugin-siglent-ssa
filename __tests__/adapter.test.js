@@ -248,6 +248,17 @@ test('applyConfig: the ref level is limited by the preamp', async () => {
   assert.equal(res.status, 200);
   assert.equal(res.body.controls.preamp, true);
   assert.equal(fake.state.refLevelDbm, -40);
+  // ...so the difference reaches the user as a warning
+  const warnings = async () =>
+    (await listed()).find((d) => d.id === DEVICE_ID).status.warnings ?? [];
+  const [warning, ...rest] = await warnings();
+  assert.deepEqual(rest, []);
+  assert.equal(warning?.id, 'ref-level-limited');
+  assert.equal(warning.severity, 'info');
+  assert.match(warning.message, /−20 dBm .*preamp.* −40 dBm/);
+  // a ref level the analyzer can take clears it
+  await configure({ controls: { preamp: true }, refLevelDbm: -50 });
+  assert.deepEqual(await warnings(), []);
 
   const other = await startFakeSsa();
   const adapter = createSpectrumAnalyzerAdapter(
@@ -257,6 +268,8 @@ test('applyConfig: the ref level is limited by the preamp', async () => {
     },
     {}
   );
+  const reported = [];
+  adapter.onWarnings = (w) => reported.push(w);
   try {
     await adapter.open();
     const effective = await adapter.applyConfig({
@@ -264,6 +277,13 @@ test('applyConfig: the ref level is limited by the preamp', async () => {
       refLevelDbm: -20,
     });
     assert.equal(effective.refLevelDbm, -40);
+    assert.equal(reported.at(-1)?.[0]?.id, 'ref-level-limited');
+    // below the analyzer's floor, with the preamp off: no preamp in the message
+    await adapter.applyConfig({ controls: { preamp: false }, refLevelDbm: -150 });
+    const [low] = reported.at(-1);
+    assert.equal(low.id, 'ref-level-limited');
+    assert.doesNotMatch(low.message, /preamp/);
+    assert.match(low.message, /−150 dBm .* −100 dBm/);
   } finally {
     await adapter.close();
     await other.close();

@@ -95,6 +95,8 @@ class SsaAdapter {
     this.snapshot = null;
     /** assigned by the shell; called when the transport dies unprompted */
     this.onFatal = null;
+    /** assigned by a core 1.1+ shell; takes the complete set of warnings */
+    this.onWarnings = null;
     /** true once the analyzer has been given back to the user's own view */
     this.restored = false;
     this.#loop = null;
@@ -487,8 +489,34 @@ class SsaAdapter {
       this.setupDone = true;
       this.desired = desired;
       this.effective = effective;
+      this.#reportWarnings();
       return effective;
     });
+  }
+
+  /**
+   * The shell echoes the requested ref level, not the one the analyzer took
+   * (spectrumAnalyzerSession buildEffective), so a clamped ref level would go
+   * unseen: say so as a warning. The complete set each time; [] clears it.
+   */
+  #reportWarnings() {
+    const asked = this.desired?.refLevelDbm;
+    const got = this.effective?.refLevelDbm;
+    const warnings = [];
+    if (Number.isFinite(asked) && Number.isFinite(got) && Math.abs(asked - got) > 0.01) {
+      const dbm = (v) => `${v < 0 ? '−' : ''}${Math.abs(v)} dBm`;
+      const preampCap =
+        this.effective.controls?.preamp && asked > this.limits.preampMaxRefLevelDbm;
+      const message = preampCap
+        ? `Ref level ${dbm(asked)} is not available with the preamp on; the analyzer is at ${dbm(got)}. Turn the preamp off for a higher ref level.`
+        : `Ref level ${dbm(asked)} is outside the analyzer's range; the analyzer is at ${dbm(got)}.`;
+      warnings.push({ id: 'ref-level-limited', severity: 'info', message });
+    }
+    try {
+      this.onWarnings?.(warnings);
+    } catch (err) {
+      this.options.log(`onWarnings threw: ${err?.message ?? err}`);
+    }
   }
 
   /** Report a dead transport to the shell once per open. */
