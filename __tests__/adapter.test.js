@@ -345,13 +345,19 @@ function directAdapter(other, options) {
 
 test('sweeping: a sweep slower than the reply timeout still completes', async () => {
   const slow = await startFakeSsa({ sweepTimeS: 0.3 });
-  const adapter = directAdapter(slow, { replyTimeoutMs: 100, opcSlackMs: 500 });
+  const adapter = directAdapter(slow, { replyTimeoutMs: 100, opcSlackMs: 50 });
   let fatal = 0;
-  adapter.onFatal = () => fatal++;
+  let failNow;
+  const failed = new Promise((_, reject) => (failNow = reject));
+  adapter.onFatal = (err) => {
+    fatal++;
+    failNow(err);
+  };
   try {
     await adapter.open();
     await adapter.applyConfig({ startHz: 470e6, stopHz: 616e6 });
-    const trace = await new Promise((resolve) => adapter.startSweep(resolve));
+    const got = new Promise((resolve) => adapter.startSweep(resolve));
+    const trace = await Promise.race([got, failed, sleep(3_000).then(() => { throw new Error('no trace in 3s'); })]);
     assert.equal(trace.length, 751);
     assert.equal(fatal, 0);
   } finally {
