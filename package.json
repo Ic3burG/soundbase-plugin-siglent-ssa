@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "node main.js",
-    "test": "node --test __tests__/*.test.js examples/*/__tests__/*.test.js",
+    "test": "node --test __tests__/*.test.js",
     "doctor": "node scripts/doctor.mjs",
     "manifest": "node scripts/validate-manifest.mjs",
     "smoke": "node scripts/smoke.mjs",

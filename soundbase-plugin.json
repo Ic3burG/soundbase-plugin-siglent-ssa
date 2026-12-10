@@ -62,20 +62,6 @@
       "default": ""
     }
   ],
-  "stateKeys": [
-    "meters",
-    "frequency",
-    "channelName",
-    "mute",
-    "txPower",
-    "rfState",
-    "receivers",
-    {
-      "key": "x.siglent-ssa.packLink",
-      "scope": "channel",
-      "op": "merge"
-    }
-  ],
   "deviceConfigFields": [
     {
       "id": "host",

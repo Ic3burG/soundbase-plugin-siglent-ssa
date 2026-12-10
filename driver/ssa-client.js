@@ -67,6 +67,11 @@ export class SsaClient {
     this.onFatal = null;
   }
 
+  /** true while the socket is up and has not failed or been closed */
+  get connected() {
+    return this.#socket !== null && !this.#dead;
+  }
+
   async connect() {
     if (this.#socket) throw new Error('already connected');
     const socket = await new Promise((resolve, reject) => {

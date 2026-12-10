@@ -2,7 +2,7 @@
 // wording lives in driver/.
 
 import { SsaClient, probe, isSupportedModel } from './driver/ssa-client.js';
-import { readState } from './driver/ssa-state.js';
+import { readState, restoreState, isLeftoverSnapshot } from './driver/ssa-state.js';
 import { modelLimits } from './driver/ssa-models.js';
 
 // Must be a deviceTypeId declared in soundbase-plugin.json (a test asserts it).
@@ -87,6 +87,8 @@ class SsaAdapter {
     this.snapshot = null;
     /** assigned by the shell; called when the transport dies unprompted */
     this.onFatal = null;
+    /** true once the analyzer has been given back to the user's own view */
+    this.restored = false;
     this.#loop = null;
     this.#fatalReported = false;
   }
@@ -98,9 +100,27 @@ class SsaAdapter {
 
   #loop;
   #fatalReported;
+  #idleTimer = null;
+  #closing = null;
+  // Applying, re-taking and restoring each span several lock blocks, so they
+  // run one after another through this chain (never from inside a lock block).
+  #serialChain = Promise.resolve();
+
+  #serial(fn) {
+    const run = this.#serialChain.then(fn);
+    this.#serialChain = run.then(
+      () => {},
+      () => {}
+    );
+    return run;
+  }
 
   async open() {
     this.#fatalReported = false;
+    this.#closing = null;
+    this.restored = false;
+    this.setupDone = false;
+    this.effective = null;
     const client = new SsaClient({
       host: this.host,
       port: this.port,
@@ -197,7 +217,15 @@ class SsaAdapter {
               )
             );
     }
-    return this.#apply(desired);
+    return this.#serial(async () => {
+      // Given back to the user: apply for real (only the analyzer can say
+      // what the values come back as), taking a fresh snapshot first.
+      const effective = this.restored
+        ? await this.#reclaim(desired)
+        : await this.#apply(desired);
+      if (!this.sweeping) this.#armIdleTimer();
+      return effective;
+    });
   }
 
   /**
@@ -208,9 +236,22 @@ class SsaAdapter {
    */
   async startSweep(onTrace) {
     if (this.#loop) return;
-    // Task 7: cancel the idle-restore timer here.
+    this.#clearIdleTimer();
     const loop = {};
     this.#loop = loop;
+    // After an idle restore the analyzer is the user's again: take it back
+    // with SoundBase's last config. The shell will not send it again.
+    try {
+      await this.#serial(async () => {
+        if (this.restored && this.#loop === loop) {
+          await this.#reclaim(this.desired ?? { controls: {} });
+        }
+      });
+    } catch (err) {
+      if (this.#loop === loop) this.#loop = null;
+      throw err;
+    }
+    if (this.#loop !== loop) return;
     const c = this.client;
     (async () => {
       while (this.#loop === loop) {
@@ -241,20 +282,104 @@ class SsaAdapter {
 
   async stopSweep() {
     this.#loop = null;
-    // Task 7: start the idle-restore timer here.
+    this.#armIdleTimer();
   }
 
-  // Completed in Task 7 (idle restore).
-  async close() {
+  /**
+   * Idempotent. Gives the analyzer back (unless it already is, or the socket
+   * is dead) and closes the socket. Never throws for a failed restore.
+   */
+  close() {
+    if (this.#closing) return this.#closing;
+    this.#clearIdleTimer();
     this.#loop = null;
-    this.#unregister();
-    this.client?.close();
-    this.client = null;
+    this.#closing = (async () => {
+      const c = this.client;
+      // queued behind any apply or restore in flight; a sweep cycle still
+      // holding the lock finishes first
+      await this.#serial(async () => {
+        if (c && c.connected && !this.restored) {
+          this.restored = true;
+          await this.#restoreUserView();
+        }
+      });
+      this.#unregister();
+      c?.close();
+      this.client = null;
+    })();
+    return this.#closing;
+  }
+
+  #armIdleTimer() {
+    this.#clearIdleTimer();
+    if (this.#closing || !this.client) return;
+    this.#idleTimer = setTimeout(() => {
+      this.#idleTimer = null;
+      this.#idleRestore();
+    }, this.options.idleRestoreMs);
+    this.#idleTimer.unref?.();
+  }
+
+  #clearIdleTimer() {
+    if (this.#idleTimer) clearTimeout(this.#idleTimer);
+    this.#idleTimer = null;
+  }
+
+  /** The idle timer fired: give the analyzer back; the socket stays open. */
+  #idleRestore() {
+    return this.#serial(async () => {
+      const c = this.client;
+      if (this.#closing || this.sweeping || this.restored) return;
+      if (!c?.connected) return; // a dead socket was already reported
+      this.restored = true;
+      await this.#restoreUserView();
+    });
+  }
+
+  /**
+   * Put back the user's view. A snapshot taken in single-sweep mode was left
+   * by a session that never restored (killed, crashed, cable pulled): it holds
+   * SoundBase's settings, so only continuous sweep is turned back on.
+   * Errors are logged, never thrown.
+   */
+  async #restoreUserView() {
+    const c = this.client;
+    const log = this.options.log;
+    this.setupDone = false;
+    const resume = () =>
+      c.exclusive(async () => {
+        await c.write(':INIT:CONT ON');
+        await c.opc();
+      });
+    try {
+      if (isLeftoverSnapshot(this.snapshot)) {
+        await resume();
+        return;
+      }
+      const diffs = await restoreState(c, this.snapshot);
+      if (diffs.length > 0) {
+        log(`restore incomplete: ${diffs.join('; ')}`);
+        await resume();
+      }
+    } catch (err) {
+      log(`restore failed: ${err?.message ?? err}`);
+    }
+  }
+
+  /** Take the analyzer back after an idle restore: fresh snapshot, full apply. */
+  async #reclaim(desired) {
+    // a front-panel change made while idle is what gets restored next time
+    this.snapshot = await readState(this.client);
+    this.setupDone = false;
+    this.effective = null; // the analyzer holds the snapshot's settings now
+    const effective = await this.#apply(desired);
+    this.restored = false;
+    return effective;
   }
 
   /**
    * Write the merged desired config, read everything back, and return the
-   * effective configuration. Also the path Task 7 uses to re-apply after an
+   * effective configuration. Also the path #reclaim uses to re-apply after an
    * idle restore. One exclusive block: the client lock is not reentrant.
    */
   #apply(desired) {
@@ -336,7 +461,8 @@ class SsaAdapter {
   /** Report a dead transport to the shell once per open. */
   #fatal(cause) {
     this.#unregister();
-    if (this.#fatalReported) return;
+    // a socket dying while we close it is not news to the shell
+    if (this.#fatalReported || this.#closing) return;
     this.#fatalReported = true;
     this.#loop = null;
     const message = cause?.message ?? String(cause);
