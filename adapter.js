@@ -218,13 +218,17 @@ class SsaAdapter {
             );
     }
     return this.#serial(async () => {
-      // Given back to the user: apply for real (only the analyzer can say
-      // what the values come back as), taking a fresh snapshot first.
-      const effective = this.restored
-        ? await this.#reclaim(desired)
-        : await this.#apply(desired);
-      if (!this.sweeping) this.#armIdleTimer();
-      return effective;
+      try {
+        // Given back to the user: apply for real (only the analyzer can say
+        // what the values come back as), taking a fresh snapshot first.
+        return this.restored
+          ? await this.#reclaim(desired)
+          : await this.#apply(desired);
+      } finally {
+        // armed even when the apply failed part-way: it may already have
+        // switched the analyzer to single sweep
+        if (!this.sweeping) this.#armIdleTimer();
+      }
     });
   }
 
@@ -248,7 +252,11 @@ class SsaAdapter {
         }
       });
     } catch (err) {
-      if (this.#loop === loop) this.#loop = null;
+      if (this.#loop === loop) {
+        this.#loop = null;
+        // a reclaim that failed part-way may have left single sweep on
+        this.#armIdleTimer();
+      }
       throw err;
     }
     if (this.#loop !== loop) return;
@@ -370,11 +378,12 @@ class SsaAdapter {
   async #reclaim(desired) {
     // a front-panel change made while idle is what gets restored next time
     this.snapshot = await readState(this.client);
+    // From the apply's first write on, the analyzer is SoundBase's again and
+    // needs restoring, even if the apply fails part-way.
+    this.restored = false;
     this.setupDone = false;
     this.effective = null; // the analyzer holds the snapshot's settings now
-    const effective = await this.#apply(desired);
-    this.restored = false;
-    return effective;
+    return this.#apply(desired);
   }
 
   /**

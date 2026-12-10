@@ -217,3 +217,48 @@ test('pulled cable: close() resolves without writing', async (t) => {
   assert.equal(fake.commands.length, before);
   assert.equal(fatals(), 1);
 });
+
+test('a reclaim that fails part-way still gives the analyzer back on close', async (t) => {
+  const { fake, adapter } = await setup(t, { before: userSpan });
+  await adapter.applyConfig(SB_SPAN);
+  await adapter.stopSweep();
+  await waitFor(
+    () => fake.state.continuous === true && fake.commands.at(-1) === ':INIT:CONT?'
+  );
+  // the reclaim's apply writes :INIT:CONT OFF, then its *OPC? answers garbage
+  fake.garbleOnce('*OPC?');
+  await assert.rejects(adapter.startSweep(() => {}), /\*OPC\?/);
+  assert.equal(fake.state.continuous, false);
+  await adapter.close();
+  assert.equal(fake.state.continuous, true);
+  assert.equal(fake.state.startHz, 88e6);
+  assert.equal(fake.state.stopHz, 108e6);
+});
+
+test('a first apply that fails part-way is still given back by the idle timer', async (t) => {
+  const { fake, adapter } = await setup(t, { before: userSpan });
+  fake.garbleOnce('*OPC?');
+  await assert.rejects(adapter.applyConfig(SB_SPAN), /\*OPC\?/);
+  assert.equal(fake.state.continuous, false);
+  await waitFor(
+    () => fake.state.continuous === true && fake.commands.at(-1) === ':INIT:CONT?'
+  );
+  assert.equal(fake.state.startHz, 88e6);
+  assert.equal(fake.state.stopHz, 108e6);
+});
+
+test('a reclaim that fails part-way is given back by the idle timer', async (t) => {
+  const { fake, adapter } = await setup(t, { before: userSpan });
+  await adapter.applyConfig(SB_SPAN);
+  await adapter.stopSweep();
+  await waitFor(
+    () => fake.state.continuous === true && fake.commands.at(-1) === ':INIT:CONT?'
+  );
+  fake.garbleOnce('*OPC?');
+  await assert.rejects(adapter.startSweep(() => {}), /\*OPC\?/);
+  await waitFor(
+    () => fake.state.continuous === true && fake.commands.at(-1) === ':INIT:CONT?'
+  );
+  assert.equal(fake.state.startHz, 88e6);
+  assert.equal(fake.state.stopHz, 108e6);
+});
