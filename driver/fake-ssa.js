@@ -4,7 +4,7 @@
 // real instrument does.
 
 import net from 'node:net';
-import { modelLimits } from './ssa-models.js';
+import { maxRefLevelDbm, modelLimits } from './ssa-models.js';
 
 const POINTS = 751;
 const CARRIER_BIN = Math.round(750 / 3);
@@ -40,8 +40,9 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02, sweepOverrunS 
   const flag = (a) => /^(1|ON)$/i.test(a);
   const nearest = (v, list) =>
     list.reduce((b, x) => (Math.abs(x - v) < Math.abs(b - v) ? x : b));
-  const refMax = () =>
-    state.preamp ? limits.preampMaxRefLevelDbm : limits.maxRefLevelDbm;
+  const refMax = () => maxRefLevelDbm(limits, state);
+  // a lower ref ceiling pulls the ref level down; a higher one leaves it
+  const capRef = () => (state.refLevelDbm = Math.min(state.refLevelDbm, refMax()));
   const freq = (v) => clamp(v, limits.minFrequencyHz, limits.maxFrequencyHz);
   // command -> [field, parse], applied by write(); setters may clamp
   const settings = {
@@ -59,16 +60,27 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02, sweepOverrunS 
     ],
     ':SENS:POW:RF:ATT': [
       'attenDb',
-      (a) => clamp(Math.round(Number(a)), 0, limits.attenMaxDb),
+      (a) => {
+        state.attenDb = clamp(Math.trunc(Number(a)), 0, limits.attenMaxDb);
+        capRef();
+        return state.attenDb;
+      },
     ],
-    ':SENS:POW:RF:ATT:AUTO': ['attenAuto', flag],
+    ':SENS:POW:RF:ATT:AUTO': [
+      'attenAuto',
+      (a) => {
+        state.attenAuto = flag(a);
+        capRef();
+        return state.attenAuto;
+      },
+    ],
     ':SENS:POW:RF:GAIN:STAT': [
       'preamp',
       (a) => {
         const on = flag(a);
         state.preamp = on;
         // turning the preamp on caps the ref level; turning it off keeps it
-        state.refLevelDbm = Math.min(state.refLevelDbm, refMax());
+        capRef();
         return on;
       },
     ],

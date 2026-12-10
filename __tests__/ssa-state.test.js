@@ -48,13 +48,33 @@ test('applyState writes in the safe order, continuous last', () =>
     assert.equal(fake.commands.at(-1), '*OPC?');
   }));
 
-test('preamp caps the ref level and turning it off keeps the cap', () =>
+test('ref level cap follows attenuation and preamp; preamp off keeps it', () =>
   withFake(async (client) => {
     const s = await readState(client);
-    await applyState(client, { ...s, preamp: true, refLevelDbm: -20 });
-    assert.equal((await readState(client)).refLevelDbm, -40);
-    await applyState(client, { ...s, preamp: false, refLevelDbm: -20 });
-    assert.equal((await readState(client)).refLevelDbm, -20);
+    const ref = async () => (await readState(client)).refLevelDbm;
+    const manual = (attenDb) => ({ ...s, attenAuto: false, attenDb });
+    // manual attenuation: preamp on allows attenuation − 40, off allows − 20
+    await applyState(client, { ...manual(0), preamp: true, refLevelDbm: -20 });
+    assert.equal(await ref(), -40);
+    await applyState(client, { ...manual(0), preamp: false, refLevelDbm: -20 });
+    assert.equal(await ref(), -20);
+    await applyState(client, { ...manual(20), preamp: true, refLevelDbm: 0 });
+    assert.equal(await ref(), -20);
+    await applyState(client, { ...manual(10), preamp: false, refLevelDbm: 30 });
+    assert.equal(await ref(), -10);
+    // auto attenuation: up to +10 dBm with the preamp on, +30 with it off
+    await applyState(client, { ...s, attenAuto: true, preamp: true, refLevelDbm: -20 });
+    assert.equal(await ref(), -20);
+    await applyState(client, { ...s, attenAuto: true, preamp: true, refLevelDbm: 30 });
+    assert.equal(await ref(), 10);
+    await applyState(client, { ...s, attenAuto: true, preamp: false, refLevelDbm: 30 });
+    assert.equal(await ref(), 30);
+    // turning the preamp on caps it; turning it off again keeps the capped value
+    await applyState(client, { ...manual(0), preamp: false, refLevelDbm: -20 });
+    await client.write(':SENS:POW:RF:GAIN:STAT ON');
+    assert.equal(await ref(), -40);
+    await client.write(':SENS:POW:RF:GAIN:STAT OFF');
+    assert.equal(await ref(), -40);
   }));
 
 test('fake clamps and snaps', () =>

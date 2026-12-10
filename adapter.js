@@ -527,14 +527,33 @@ class SsaAdapter {
     const warnings = [];
     if (Number.isFinite(asked) && Number.isFinite(got) && Math.abs(asked - got) > 0.01) {
       const dbm = (v) => `${v < 0 ? '−' : ''}${Math.abs(v)} dBm`;
-      const preampCap =
-        this.effective.controls?.preamp && asked > this.limits.preampMaxRefLevelDbm;
-      const message = preampCap
-        ? `Ref level ${dbm(asked)} is not available with the preamp on; the analyzer is at ${dbm(got)}. Turn the preamp off for a higher ref level.`
-        : `Ref level ${dbm(asked)} is outside the analyzer's range; the analyzer is at ${dbm(got)}.`;
-      // Preamp cap: carriers between the capped and the requested ref level can clip, so
-      // the plot can't be fully trusted. Outside the analyzer's range: informational.
-      warnings.push({ id: 'ref-level-limited', severity: preampCap ? 'warning' : 'info', message });
+      const { preamp, attenDb } = this.effective.controls ?? {};
+      if (got < asked) {
+        // Capped: carriers between the analyzer's ref level and the requested
+        // one can clip, so the plot can't be fully trusted there.
+        const setting = [
+          attenDb === null ? 'auto attenuation' : `${attenDb} dB attenuation`,
+          preamp ? 'the preamp on' : null,
+        ]
+          .filter(Boolean)
+          .join(' and ');
+        const fixes = [
+          attenDb === null ? null : 'raise the attenuation or set it to auto',
+          preamp ? 'turn the preamp off' : null,
+        ].filter(Boolean);
+        const advice = fixes.length ? ` For a higher ref level, ${fixes.join(' or ')}.` : '';
+        warnings.push({
+          id: 'ref-level-limited',
+          severity: 'warning',
+          message: `Ref level ${dbm(asked)} is not available with ${setting}; the analyzer is at ${dbm(got)}, so carriers above it may clip.${advice}`,
+        });
+      } else {
+        warnings.push({
+          id: 'ref-level-limited',
+          severity: 'info',
+          message: `Ref level ${dbm(asked)} is outside the analyzer's range; the analyzer is at ${dbm(got)}.`,
+        });
+      }
     }
     try {
       this.onWarnings?.(warnings);

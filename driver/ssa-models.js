@@ -1,5 +1,5 @@
-// Per-model limits. Provisional values for the SSA3021X; see Task 8 for the
-// cross-check against the analyzer and the programming guide.
+// Per-model limits. SSA3021X values checked against the analyzer on 2026-12-10
+// (firmware 2.1.1.4); see driver/protocol.md for what it accepts beyond these.
 
 const LIMITS = {
   SSA3021X: {
@@ -8,7 +8,11 @@ const LIMITS = {
     rbwHz: [10, 30, 100, 300, 1000, 3000, 10000, 30000, 100000, 300000, 1000000],
     minRefLevelDbm: -100,
     maxRefLevelDbm: 30,
-    preampMaxRefLevelDbm: -40,
+    // Highest ref level: with manual attenuation, the attenuation minus this
+    // headroom; with auto attenuation the analyzer raises the attenuation
+    // itself, up to the auto maximum.
+    refHeadroomDb: { preampOff: 20, preampOn: 40 },
+    autoAttenMaxRefLevelDbm: { preampOff: 30, preampOn: 10 },
     attenMaxDb: 51,
     attenStepDb: 1,
   },
@@ -21,5 +25,19 @@ export function modelLimits(model) {
   const key = Object.keys(LIMITS).find((k) => name.startsWith(k));
   const l = key && LIMITS[key];
   if (!l) throw new Error(`unsupported model ${model}`);
-  return { ...l, rbwHz: [...l.rbwHz] };
+  return {
+    ...l,
+    rbwHz: [...l.rbwHz],
+    refHeadroomDb: { ...l.refHeadroomDb },
+    autoAttenMaxRefLevelDbm: { ...l.autoAttenMaxRefLevelDbm },
+  };
+}
+
+/** The highest ref level the analyzer accepts in this preamp/attenuation state. */
+export function maxRefLevelDbm(limits, { preamp, attenAuto, attenDb }) {
+  const key = preamp ? 'preampOn' : 'preampOff';
+  const max = attenAuto
+    ? limits.autoAttenMaxRefLevelDbm[key]
+    : attenDb - limits.refHeadroomDb[key];
+  return Math.min(limits.maxRefLevelDbm, max);
 }

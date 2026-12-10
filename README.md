@@ -41,15 +41,18 @@ Mac.
   clear/write with the positive-peak detector.
 - Two controls beside RBW:
   - **Preamp**, on by default. Lowers the noise floor from about −101 to
-    −110 dBm. Turn it off near strong transmitters. With the preamp on, the
-    analyzer limits the ref level to −40 dBm or less.
+    −110 dBm. Turn it off near strong transmitters.
   - **Input attenuation**, empty for auto. Raise it if strong local
-    transmitters overload the analyzer.
+    transmitters overload the analyzer. It also sets how high the ref level
+    can go: with attenuation set by hand, at most the attenuation − 40 dB
+    with the preamp on (− 20 dB with it off), e.g. −40 dBm at 0 dB. On auto,
+    the analyzer raises the attenuation for you, up to +10 dBm (preamp on) or
+    +30 dBm (off).
 - Values the analyzer can't take are snapped to what it accepts. SoundBase
   shows the RBW, span and controls the analyzer really settled on. The ref
   level is the exception: SoundBase may keep showing the value you asked for
-  (with the preamp on, the analyzer caps it at −40 dBm), so when the analyzer
-  is at a different ref level the plugin says so in a device warning.
+  even when the analyzer capped it, so when the analyzer is at a lower ref
+  level the plugin says so in a device warning, with what to change.
 
 ## Giving the analyzer back
 

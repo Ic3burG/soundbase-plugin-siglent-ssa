@@ -45,10 +45,25 @@ safe order and with continuous sweep last, when it gives the analyzer back
 
 - `:TRAC:DATA?` restarts the sweep in progress. The plugin therefore uses
   single sweeps: `:INIT:IMM`, `*OPC?`, then `:TRAC:DATA? 1`.
-- Reference level is limited to -40 dBm or below while the preamp is on.
-  When the preamp is turned off the instrument keeps the limited value; it
-  does not restore the earlier one.
+- The highest reference level depends on attenuation and preamp. With
+  manual attenuation it is the attenuation minus 40 dB with the preamp on,
+  minus 20 dB with it off (0 dB → -40 / -20 dBm). With auto attenuation the
+  instrument raises the attenuation itself, up to +10 dBm (preamp on) or
+  +30 dBm (off). Higher requests are clamped. Turning the preamp on lowers
+  the ref level to the new ceiling; turning it off keeps the lowered value.
+  The plugin writes preamp, then attenuation, then ref level.
+- Out-of-range values are clamped, never refused, and `:SYST:ERR?` stays
+  empty: start 0 Hz is accepted (stop clamps to 2.1 GHz); RBW snaps to the
+  nearest step and 3 MHz becomes 1 MHz (1 Hz is also accepted on firmware
+  2.1.1.4; the plugin offers 10 Hz to 1 MHz); attenuation is truncated to
+  whole dB and clamped to 0-51; ref level accepts down to -150 dBm (the
+  plugin reports the -100 dBm datasheet floor).
+- Replies: `:SENS:DET:TRAC1?` gives `POS`, `:TRAC1:MODE?` gives `WRIT`,
+  booleans are `0`/`1`, numbers are like `-4.000000000E+01`.
 - Values of 9.9E37 or more mean "not a number" and are treated as missing.
 - `*OPC?` after a change of sweep mode (`:INIT:CONT`) may wait for the sweep
   in progress, so its timeout is based on the sweep time (twice the longest,
-  plus slack), never the flat reply timeout.
+  plus slack), never the flat reply timeout. Measured: after `:INIT:CONT ON`
+  it answers in ~2 ms; after `:INIT:CONT OFF` mid-sweep it waits out that
+  sweep. After `:INIT:IMM` it answers in 1.0-1.5x the reported sweep time
+  (2.18 s sweep → 2.21 s; 48 ms → 72 ms), and `:TRAC:DATA? 1` takes ~8 ms.

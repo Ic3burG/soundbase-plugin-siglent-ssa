@@ -259,11 +259,13 @@ test('applyConfig: RBW snaps to a supported step and is echoed', async () => {
   assert.equal(res.body.rbwHz, 10_000);
 });
 
-test('applyConfig: the ref level is limited by the preamp', async () => {
-  // The shell overwrites the echoed refLevelDbm with the requested one (see
+test('applyConfig: the ref level is limited by attenuation and preamp', async () => {
+  // Measured on the SSA3021X: with manual attenuation the highest ref level is
+  // attenuation − 40 dB with the preamp on (− 20 dB with it off). The shell
+  // overwrites the echoed refLevelDbm with the requested one (see
   // spectrumAnalyzerSession.js buildEffective), so over HTTP only the analyzer
   // shows the clamp; the adapter's own return is checked directly.
-  const res = await configure({ controls: { preamp: true }, refLevelDbm: -20 });
+  const res = await configure({ controls: { preamp: true, attenDb: 0 }, refLevelDbm: -20 });
   assert.equal(res.status, 200);
   assert.equal(res.body.controls.preamp, true);
   assert.equal(fake.state.refLevelDbm, -40);
@@ -273,11 +275,16 @@ test('applyConfig: the ref level is limited by the preamp', async () => {
   const [warning, ...rest] = await warnings();
   assert.deepEqual(rest, []);
   assert.equal(warning?.id, 'ref-level-limited');
-  // the preamp cap can clip strong carriers above −40 dBm: the plot is degraded
+  // carriers between −40 and −20 dBm can clip: the plot is degraded
   assert.equal(warning.severity, 'warning');
-  assert.match(warning.message, /−20 dBm .*preamp.* −40 dBm/);
+  assert.match(warning.message, /−20 dBm .*0 dB attenuation.*preamp on.* −40 dBm/);
+  assert.match(warning.message, /attenuation.*auto|auto.*attenuation/i);
   // a ref level the analyzer can take clears it
-  await configure({ controls: { preamp: true }, refLevelDbm: -50 });
+  await configure({ controls: { preamp: true, attenDb: 0 }, refLevelDbm: -50 });
+  assert.deepEqual(await warnings(), []);
+  // the default, auto attenuation, raises the attenuation instead of capping −20 dBm
+  await configure({ controls: { preamp: true, attenDb: null }, refLevelDbm: -20 });
+  assert.equal(fake.state.refLevelDbm, -20);
   assert.deepEqual(await warnings(), []);
 
   const other = await startFakeSsa();
@@ -293,15 +300,22 @@ test('applyConfig: the ref level is limited by the preamp', async () => {
   try {
     await adapter.open();
     const effective = await adapter.applyConfig({
-      controls: { preamp: true },
+      controls: { preamp: true, attenDb: 0 },
       refLevelDbm: -20,
     });
     assert.equal(effective.refLevelDbm, -40);
     assert.equal(reported.at(-1)?.[0]?.id, 'ref-level-limited');
-    // below the analyzer's floor, with the preamp off: no preamp in the message
-    await adapter.applyConfig({ controls: { preamp: false }, refLevelDbm: -150 });
+    // with the preamp off and 10 dB the cap is −10 dBm; no preamp advice
+    await adapter.applyConfig({ controls: { preamp: false, attenDb: 10 }, refLevelDbm: 0 });
+    const [off] = reported.at(-1);
+    assert.equal(off.severity, 'warning');
+    assert.match(off.message, /0 dBm .*10 dB attenuation.* −10 dBm/);
+    assert.doesNotMatch(off.message, /preamp/);
+    // below the analyzer's floor: informational, the trace is unaffected
+    await adapter.applyConfig({ controls: { preamp: false, attenDb: null }, refLevelDbm: -150 });
     const [low] = reported.at(-1);
     assert.equal(low.id, 'ref-level-limited');
+    assert.equal(low.severity, 'info');
     assert.doesNotMatch(low.message, /preamp/);
     assert.match(low.message, /−150 dBm .* −100 dBm/);
   } finally {
