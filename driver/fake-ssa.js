@@ -4,6 +4,7 @@
 // real instrument does.
 
 import net from 'node:net';
+import { modelLimits } from './ssa-models.js';
 
 const POINTS = 751;
 const CARRIER_BIN = Math.round(750 / 3);
@@ -20,7 +21,63 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02 } = {}) {
     idn: 'Siglent Technologies,SSA3021X,SSA3XFAKE00001,3.2.2.5.1R1',
     startHz: 470e6,
     stopHz: 616e6,
+    rbwHz: 100000,
+    rbwAuto: true,
+    vbwHz: 100000,
+    vbwAuto: true,
+    sweepTimeS,
+    sweepTimeAuto: true,
+    refLevelDbm: 0,
+    attenDb: 10,
+    attenAuto: true,
+    preamp: false,
+    detector: 'POS',
+    traceMode: 'WRIT',
+    continuous: true,
   };
+  const limits = modelLimits('SSA3021X');
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const flag = (a) => /^(1|ON)$/i.test(a);
+  const nearest = (v, list) =>
+    list.reduce((b, x) => (Math.abs(x - v) < Math.abs(b - v) ? x : b));
+  const refMax = () =>
+    state.preamp ? limits.preampMaxRefLevelDbm : limits.maxRefLevelDbm;
+  const freq = (v) => clamp(v, limits.minFrequencyHz, limits.maxFrequencyHz);
+  // command -> [field, parse], applied by write(); setters may clamp
+  const settings = {
+    ':SENS:FREQ:STAR': ['startHz', (a) => freq(Number(a))],
+    ':SENS:FREQ:STOP': ['stopHz', (a) => freq(Number(a))],
+    ':SENS:BWID:RES': ['rbwHz', (a) => nearest(Number(a), limits.rbwHz)],
+    ':SENS:BWID:RES:AUTO': ['rbwAuto', flag],
+    ':SENS:BWID:VID': ['vbwHz', (a) => nearest(Number(a), limits.rbwHz)],
+    ':SENS:BWID:VID:AUTO': ['vbwAuto', flag],
+    ':SENS:SWE:TIME': ['sweepTimeS', Number],
+    ':SENS:SWE:TIME:AUTO': ['sweepTimeAuto', flag],
+    ':DISP:WIND:TRAC:Y:RLEV': [
+      'refLevelDbm',
+      (a) => clamp(Number(a), limits.minRefLevelDbm, refMax()),
+    ],
+    ':SENS:POW:RF:ATT': [
+      'attenDb',
+      (a) => clamp(Math.round(Number(a)), 0, limits.attenMaxDb),
+    ],
+    ':SENS:POW:RF:ATT:AUTO': ['attenAuto', flag],
+    ':SENS:POW:RF:GAIN:STAT': [
+      'preamp',
+      (a) => {
+        const on = flag(a);
+        state.preamp = on;
+        // turning the preamp on caps the ref level; turning it off keeps it
+        state.refLevelDbm = Math.min(state.refLevelDbm, refMax());
+        return on;
+      },
+    ],
+    ':SENS:DET:TRAC1': ['detector', (a) => a.toUpperCase()],
+    ':TRAC1:MODE': ['traceMode', (a) => a.toUpperCase()],
+    ':INIT:CONT': ['continuous', flag],
+  };
+  const rejected = new Set();
+  const stuck = new Set();
   const commands = [];
   const sockets = new Set();
   const timers = new Set();
@@ -50,16 +107,6 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02 } = {}) {
     switch (key) {
       case '*IDN?':
         return state.idn;
-      case ':SENS:FREQ:STAR':
-        state.startHz = Number(arg);
-        return;
-      case ':SENS:FREQ:STOP':
-        state.stopHz = Number(arg);
-        return;
-      case ':SENS:FREQ:STAR?':
-        return sci(state.startHz);
-      case ':SENS:FREQ:STOP?':
-        return sci(state.stopHz);
       case ':INIT:IMM':
         sweepStartedAt = Date.now();
         return;
@@ -70,8 +117,21 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02 } = {}) {
       }
       case ':TRAC:DATA?':
         return trace();
-      default:
+      default: {
+        if (settings[key]) {
+          const [field, parse] = settings[key];
+          if (stuck.has(field) || rejected.delete(field)) return;
+          state[field] = parse(arg ?? '');
+          return;
+        }
+        if (key.endsWith('?') && settings[key.slice(0, -1)]) {
+          const [field] = settings[key.slice(0, -1)];
+          const v = state[field];
+          if (typeof v === 'boolean') return v ? '1' : '0';
+          return typeof v === 'number' ? sci(v) : String(v);
+        }
         return;
+      }
     }
   }
 
@@ -109,6 +169,14 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02 } = {}) {
     port: server.address().port,
     state,
     commands,
+    /** the next write to this state field does nothing */
+    rejectOnce(field) {
+      rejected.add(field);
+    },
+    /** every write to this state field does nothing */
+    rejectAlways(field) {
+      stuck.add(field);
+    },
     /** write 1 MiB + 1 byte with no line end, to test the client's cap */
     sendOversizeLine() {
       for (const s of sockets) s.write('x'.repeat(1_048_577));
