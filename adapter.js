@@ -532,7 +532,9 @@ class SsaAdapter {
       const message = preampCap
         ? `Ref level ${dbm(asked)} is not available with the preamp on; the analyzer is at ${dbm(got)}. Turn the preamp off for a higher ref level.`
         : `Ref level ${dbm(asked)} is outside the analyzer's range; the analyzer is at ${dbm(got)}.`;
-      warnings.push({ id: 'ref-level-limited', severity: 'info', message });
+      // Preamp cap: carriers between the capped and the requested ref level can clip, so
+      // the plot can't be fully trusted. Outside the analyzer's range: informational.
+      warnings.push({ id: 'ref-level-limited', severity: preampCap ? 'warning' : 'info', message });
     }
     try {
       this.onWarnings?.(warnings);

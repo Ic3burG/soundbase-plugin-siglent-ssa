@@ -273,7 +273,8 @@ test('applyConfig: the ref level is limited by the preamp', async () => {
   const [warning, ...rest] = await warnings();
   assert.deepEqual(rest, []);
   assert.equal(warning?.id, 'ref-level-limited');
-  assert.equal(warning.severity, 'info');
+  // the preamp cap can clip strong carriers above −40 dBm: the plot is degraded
+  assert.equal(warning.severity, 'warning');
   assert.match(warning.message, /−20 dBm .*preamp.* −40 dBm/);
   // a ref level the analyzer can take clears it
   await configure({ controls: { preamp: true }, refLevelDbm: -50 });
