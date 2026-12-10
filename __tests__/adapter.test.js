@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runPlugin, SoundBasePlugin } from '@soundbase/plugin-shell';
 import { startFakeSsa } from '../driver/fake-ssa.js';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   PRODUCT,
   createSpectrumAnalyzerAdapter,
@@ -280,4 +281,117 @@ test('applyConfig: control values of the wrong type never reach the analyzer', a
   assert.equal(res.body.controls.preamp, false);
   const odd = await configure({ controls: { attenDb: 200.4 } });
   assert.equal(odd.body.controls.attenDb, 51);
+});
+
+const waitFor = async (fn, ms = 5_000) => {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    assert.ok(Date.now() < deadline, 'timed out waiting');
+    await sleep(20);
+  }
+};
+const statusOf = async () =>
+  (await listed()).find((d) => d.id === DEVICE_ID)?.status?.status;
+const getTrace = () => request('GET', `${DEVICE_PATH}/trace`);
+
+test('sweeping: traces have the 751-point geometry with the carrier near bin 250', async (t) => {
+  await configure({ startHz: 470_000_000, stopHz: 616_000_000 });
+  await request('POST', `${DEVICE_PATH}/sweep/start`);
+  t.after(() => request('POST', `${DEVICE_PATH}/sweep/stop`));
+  const { status, body } = await getTrace();
+  assert.equal(status, 200);
+  assert.equal(body.pointCount, 751);
+  assert.equal(body.amplitudesDbm.length, 751);
+  assert.ok(body.sweepId >= 1);
+  const peak = Math.max(...body.amplitudesDbm.slice(248, 253));
+  assert.ok(peak > -50, `carrier only reached ${peak}`);
+});
+
+test('sweeping: reconfiguring mid-sweep gives traces of the new span, no failure', async (t) => {
+  await configure({ startHz: 470_000_000, stopHz: 616_000_000 });
+  await request('POST', `${DEVICE_PATH}/sweep/start`);
+  t.after(() => request('POST', `${DEVICE_PATH}/sweep/stop`));
+  await getTrace();
+  const mark = fake.commands.length;
+  for (const stopHz of [520, 540, 560, 580, 600]) {
+    const res = await configure({ stopHz: stopHz * 1e6 });
+    assert.equal(res.status, 200);
+  }
+  await waitFor(async () => (await getTrace()).body.stopHz === 600_000_000);
+  assert.notEqual(await statusOf(), 'failed');
+
+  // between :INIT:IMM and :TRAC:DATA? only *OPC? may arrive
+  const log = fake.commands.slice(mark);
+  let inSweep = false;
+  for (const line of log) {
+    if (line === ':INIT:IMM') inSweep = true;
+    else if (line.startsWith(':TRAC:DATA?')) inSweep = false;
+    else if (inSweep) assert.equal(line, '*OPC?', `"${line}" interleaved with a sweep`);
+  }
+});
+
+function directAdapter(other, options) {
+  return createSpectrumAnalyzerAdapter(
+    {
+      id: `net:127.0.0.1:${other.port}`,
+      transport: { kind: 'network', host: '127.0.0.1', port: other.port },
+    },
+    {},
+    options
+  );
+}
+
+test('sweeping: a sweep slower than the reply timeout still completes', async () => {
+  const slow = await startFakeSsa({ sweepTimeS: 0.3 });
+  const adapter = directAdapter(slow, { replyTimeoutMs: 100, opcSlackMs: 500 });
+  let fatal = 0;
+  adapter.onFatal = () => fatal++;
+  try {
+    await adapter.open();
+    await adapter.applyConfig({ startHz: 470e6, stopHz: 616e6 });
+    const trace = await new Promise((resolve) => adapter.startSweep(resolve));
+    assert.equal(trace.length, 751);
+    assert.equal(fatal, 0);
+  } finally {
+    await adapter.close();
+    await slow.close();
+  }
+});
+
+test('sweeping: starting twice does not start a second loop', async () => {
+  const other = await startFakeSsa({ sweepTimeS: 0.05 });
+  const adapter = directAdapter(other, {});
+  try {
+    await adapter.open();
+    await adapter.applyConfig({ startHz: 470e6, stopHz: 616e6 });
+    let traces = 0;
+    await adapter.startSweep(() => traces++);
+    await adapter.startSweep(() => traces++);
+    await waitFor(() => traces >= 3);
+    await adapter.stopSweep();
+    await sleep(150);
+    const count = (c) => other.commands.filter((l) => l === c).length;
+    assert.ok(
+      count(':INIT:IMM') <= count('*OPC?'),
+      'INIT:IMM must never run ahead of its *OPC?'
+    );
+    assert.ok(count(':INIT:IMM') <= count(':TRAC:DATA? 1') + 1);
+    const settled = traces;
+    await sleep(150);
+    assert.equal(traces, settled, 'no traces after stopSweep');
+  } finally {
+    await adapter.close();
+    await other.close();
+  }
+});
+
+// last: it leaves the shared device failed
+test('sweeping: pulling the cable mid-sweep marks the device failed', async () => {
+  await configure({ startHz: 470_000_000, stopHz: 616_000_000 });
+  await request('POST', `${DEVICE_PATH}/sweep/start`);
+  await getTrace();
+  fake.dropConnections();
+  await waitFor(async () => (await statusOf()) === 'failed');
 });

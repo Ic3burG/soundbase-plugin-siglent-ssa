@@ -79,6 +79,7 @@ class SsaAdapter {
       idleRestoreMs: IDLE_RESTORE_MS,
       log: (m) => console.error('[siglent-ssa] ' + m),
       opcSlackMs: 5000,
+      replyTimeoutMs: undefined,
       ...options,
     };
     this.client = null;
@@ -86,10 +87,27 @@ class SsaAdapter {
     this.snapshot = null;
     /** assigned by the shell; called when the transport dies unprompted */
     this.onFatal = null;
+    this.#loop = null;
+    this.#fatalReported = false;
   }
 
+  /** true while a sweep loop is running */
+  get sweeping() {
+    return this.#loop !== null;
+  }
+
+  #loop;
+  #fatalReported;
+
   async open() {
-    const client = new SsaClient({ host: this.host, port: this.port });
+    this.#fatalReported = false;
+    const client = new SsaClient({
+      host: this.host,
+      port: this.port,
+      ...(this.options.replyTimeoutMs !== undefined && {
+        replyTimeoutMs: this.options.replyTimeoutMs,
+      }),
+    });
     try {
       await client.connect();
     } catch {
@@ -113,10 +131,7 @@ class SsaAdapter {
     }
 
     this.client = client;
-    client.onFatal = (err) => {
-      this.#unregister();
-      this.onFatal?.(err);
-    };
+    client.onFatal = (err) => this.#fatal(err);
     openDevices.set(this.device.id, this.device);
 
     const l = this.limits;
@@ -185,13 +200,53 @@ class SsaAdapter {
     return this.#apply(desired);
   }
 
-  startSweep = () => {
-    throw new Error('not implemented');
-  };
-  stopSweep = this.startSweep;
+  /**
+   * One sweep per cycle, in a loop rather than a timer: a slow analyzer must
+   * not pile up overlapping sweeps on its single session. The lock is held
+   * only for the three SCPI steps, so applyConfig slots in between cycles and
+   * the analyzer never sees a setting change between INIT and the trace read.
+   */
+  async startSweep(onTrace) {
+    if (this.#loop) return;
+    // Task 7: cancel the idle-restore timer here.
+    const loop = {};
+    this.#loop = loop;
+    const c = this.client;
+    (async () => {
+      while (this.#loop === loop) {
+        let values;
+        try {
+          values = await c.exclusive(async () => {
+            const sweepTimeMs = this.effective?.resolved?.sweepTimeMs ?? 0;
+            await c.write(':INIT:IMM');
+            await c.opc({ timeoutMs: sweepTimeMs * 2 + this.options.opcSlackMs });
+            return c.traceData();
+          });
+        } catch (err) {
+          // a close or stop we asked for rejects pending queries; not a fault
+          if (this.#loop !== loop) return;
+          this.#loop = null;
+          this.#fatal(err);
+          return;
+        }
+        if (this.#loop !== loop) return;
+        try {
+          onTrace(values);
+        } catch (err) {
+          this.options.log(`onTrace threw: ${err?.message ?? err}`);
+        }
+      }
+    })();
+  }
+
+  async stopSweep() {
+    this.#loop = null;
+    // Task 7: start the idle-restore timer here.
+  }
 
   // Completed in Task 7 (idle restore).
   async close() {
+    this.#loop = null;
     this.#unregister();
     this.client?.close();
     this.client = null;
@@ -276,6 +331,20 @@ class SsaAdapter {
       this.effective = effective;
       return effective;
     });
+  }
+
+  /** Report a dead transport to the shell once per open. */
+  #fatal(cause) {
+    this.#unregister();
+    if (this.#fatalReported) return;
+    this.#fatalReported = true;
+    this.#loop = null;
+    const message = cause?.message ?? String(cause);
+    this.onFatal?.(
+      new Error(
+        `lost connection to SSA3021X at ${this.host}:${this.port}: ${message}`
+      )
+    );
   }
 
   #unregister() {
