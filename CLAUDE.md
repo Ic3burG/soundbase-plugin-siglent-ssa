@@ -23,9 +23,10 @@ The author writes device logic. The author never writes UI, IPC, or HTTP.
 soundbase-plugin.json   identity, products, config fields
 main.js                 shell bootstrap — never edit
 adapter.js              device logic — this is the file that changes
-driver/                 optional: protocol-specific code adapter.js uses
+driver/                 the SCPI client, state read/restore, model limits
+driver/fake-ssa.js      a fake SSA3021X over TCP; the tests run against it
+driver/protocol.md      the SCPI subset the plugin uses, and the analyzer's quirks
 __tests__/              contract tests, driven through the real shell
-examples/network-analyzer/   a second complete plugin, over TCP, with a fake device
 docs/                   the guide set; docs/README.md indexes it
 scripts/                doctor, smoke, manifest, rename, bump-version, release, pack-release
 ```
@@ -134,7 +135,7 @@ invisible to SoundBase.
 > `discoverDevices` and `createSpectrumAnalyzerAdapter` as the only exports and
 > put the protocol code in `driver/`. Read
 > `node_modules/@soundbase/plugin-contract/spec/spectrum-analyzer.openapi.yaml`
-> and `examples/network-analyzer/adapter.js` first, and match their semantics
+> and this plugin's `adapter.js` (with `driver/`) first, and match their semantics
 > for `applyConfig`'s echo and trace geometry. Add a fake device beside the
 > driver so the tests run with nothing attached. Keep the existing tests
 > passing — they are written against the contract, not against the synthetic

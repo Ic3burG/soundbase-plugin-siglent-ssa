@@ -1,5 +1,3 @@
-![Siglent SSA, a SoundBase plugin](.github/banner.svg)
-
 # Siglent SSA
 
 A SoundBase plugin that serves live traces from a Siglent SSA3021X spectrum

@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Something in the template itself is wrong or does not work
+about: The plugin misbehaves with SoundBase Desktop or the Siglent SSA3021X
 labels: bug
 ---
 
@@ -8,28 +8,25 @@ labels: bug
 
 **What you expected**
 
-**Reproduction**
+**Setup**
 
-```sh
-# the commands you ran
+- SoundBase Desktop version:
+- Plugin version:
+- Analyzer model and firmware version:
+- How the analyzer is connected (direct cable, switch, Wi-Fi bridge):
+
+**Steps to reproduce**
+
+1.
+2.
+
+**What the analyzer showed afterwards**
+
+Its span, RBW, ref level and whether it was sweeping continuously, if the
+plugin left it in a state you did not expect.
+
+**Plugin log**
+
 ```
-
-**Output of `npm run doctor`**
-
+# the [siglent-ssa] lines from SoundBase's plugin log, if any
 ```
-# this covers the setup: Node, the SDK, the manifest, the adapter, the license
-```
-
-**Output of `npm run smoke`**
-
-```
-# paste it — this tells us whether the plugin booted and handshaked at all
-```
-
-**Your `soundbase` block from `package.json`**
-
-```json
-```
-
-That block records which template release you started from and which contract
-version it targets. Without it we are guessing.
