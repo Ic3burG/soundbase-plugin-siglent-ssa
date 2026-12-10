@@ -178,3 +178,31 @@ test('exclusive blocks never interleave', () =>
       ':SENS:FREQ:STOP 2',
     ]);
   }));
+
+test('close() with a query pending rejects it, is not fatal, and never crashes', async () => {
+  const fake = await startFakeSsa({ sweepTimeS: 10 });
+  const client = new SsaClient({
+    host: '127.0.0.1',
+    port: fake.port,
+    replyTimeoutMs: 80,
+  });
+  try {
+    await client.connect();
+    let fatal = 0;
+    client.onFatal = () => fatal++;
+    await client.write(':INIT:IMM');
+    const pending = client.query('*OPC?');
+    // queued behind the pending query, as an adapter's exclusive block would be
+    const queued = client.exclusive(() => client.query('*IDN?'));
+    await new Promise((r) => setTimeout(r, 20));
+    client.close();
+    await assert.rejects(pending, /connection closed/);
+    await assert.rejects(queued, /connection closed|not connected/);
+    // outlive replyTimeoutMs: a stray timer would throw here
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(fatal, 0);
+  } finally {
+    client.close();
+    await fake.close();
+  }
+});

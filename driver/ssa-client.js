@@ -93,7 +93,7 @@ export class SsaClient {
   // One path for every way the transport can die or lose sync: drop the
   // socket, reject everything in flight, tell the adapter exactly once.
   #fail(socket, err) {
-    if (socket !== this.#socket || this.#dead) return;
+    if (!socket || socket !== this.#socket || this.#dead) return;
     this.#dead = true;
     this.#socket = null;
     socket.destroy();
@@ -221,6 +221,10 @@ export class SsaClient {
     this.onFatal = null; // a close we asked for is not a fatal error
     const socket = this.#socket;
     this.#socket = null;
+    for (const w of this.#pending.splice(0)) {
+      clearTimeout(w.timer);
+      w.reject(new Error('connection closed'));
+    }
     socket?.destroy();
   }
 }
