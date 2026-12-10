@@ -1,13 +1,16 @@
 ![SoundBase Plugin Template — the Lab's signal-flask mark, the SoundBase wordmark, and one real sweep from this plugin's synthetic spectrum](.github/banner.svg)
 
-# SoundBase Plugin Template
+# Siglent SSA
 
-A complete, working SoundBase plugin. Press **Use this template**, run it, and
-you have a device in SoundBase's live-scan picker — it serves a synthetic
-spectrum (a noise floor, two carriers, an intermittent transient) so the whole
-path works before you own any hardware.
+A SoundBase plugin that serves live traces from a Siglent SSA3021X spectrum
+analyzer.
 
-Then you replace one file.
+- **Requires** a Siglent SSA3021X on the LAN with SCPI on TCP 5025.
+- Enter its address under the plugin's settings in SoundBase.
+- **Turn off the SSA Scanner Mac app's monitor, and don't run scans, while
+  SoundBase is using the analyzer.** Both change the analyzer's settings.
+
+<!-- The rest of this README is the template's and is rewritten in Task 7. -->
 
 > **Your plugin has to live in a public repository on GitHub.** The Lab — the
 > route by which users install a plugin — lists a public GitHub repository

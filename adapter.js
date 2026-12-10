@@ -10,9 +10,9 @@ import { HttpError } from '@soundbase/plugin-shell';
 // the `deviceTypeId`s declared in soundbase-plugin.json — the shell warns and
 // the host ignores a device naming a product the manifest never declared.
 // `npm run rename` keeps them in step; a test asserts they agree.
-export const PRODUCT = 'plugin:template/synthetic';
-export const IEM_PRODUCT = 'plugin:template/synthetic-iem';
-export const INTERCOM_PRODUCT = 'plugin:template/synthetic-intercom';
+export const PRODUCT = 'plugin:siglent-ssa/ssa3021x';
+export const IEM_PRODUCT = 'plugin:siglent-ssa/synthetic-iem';
+export const INTERCOM_PRODUCT = 'plugin:siglent-ssa/synthetic-intercom';
 
 // ---------------------------------------------------------------------------
 // SpectrumAnalyzer: a synthetic spectrum
@@ -234,7 +234,7 @@ class SyntheticIemAdapter {
     });
     // an extension key: which pack each channel feeds, something SoundBase
     // has no core key for. Declared in the manifest's stateKeys.
-    this.onState?.('x.template.packLink', {
+    this.onState?.('x.siglent-ssa.packLink', {
       channels: { 1: 'pack:1', 2: 'pack:2' },
     });
     this.meterTimer = setInterval(() => this.tickMeters(), METER_INTERVAL_MS);
@@ -651,18 +651,6 @@ export async function discoverDevices() {
       id: 'synthetic:1',
       name: 'Synthetic Analyzer',
       product: PRODUCT,
-      transport: { kind: 'synthetic' },
-    },
-    {
-      id: 'synthetic-iem:1',
-      name: 'Synthetic IEM',
-      product: IEM_PRODUCT,
-      transport: { kind: 'synthetic' },
-    },
-    {
-      id: 'synthetic-intercom:1',
-      name: 'Synthetic Intercom',
-      product: INTERCOM_PRODUCT,
       transport: { kind: 'synthetic' },
     },
   ];

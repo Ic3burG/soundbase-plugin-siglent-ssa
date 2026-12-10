@@ -1,8 +1,8 @@
 {
-  "name": "soundbase-plugin-template",
+  "name": "soundbase-plugin-siglent-ssa",
   "version": "0.1.14",
-  "description": "Starting point for a SoundBase plugin: a synthetic spectrum analyzer served by the plugin shell.",
-  "license": "BUSL-1.1",
+  "description": "SoundBase plugin for the Siglent SSA3021X spectrum analyzer.",
+  "license": "MIT",
   "type": "module",
   "main": "main.js",
   "engines": {
