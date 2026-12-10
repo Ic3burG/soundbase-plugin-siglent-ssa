@@ -160,11 +160,27 @@ class SsaAdapter {
   async applyConfig(cfg = {}) {
     const prev = this.desired ?? { controls: {} };
     const desired = { ...prev, controls: { ...prev.controls } };
-    for (const key of ['startHz', 'stopHz', 'rbwHz', 'refLevelDbm']) {
+    // Values are untrusted (shared project config) and end up in SCPI text:
+    // anything that is not the expected type is treated as absent.
+    for (const key of ['startHz', 'stopHz', 'refLevelDbm']) {
       if (Number.isFinite(cfg[key])) desired[key] = cfg[key];
     }
-    for (const id of ['preamp', 'attenDb']) {
-      if (cfg.controls && id in cfg.controls) desired.controls[id] = cfg.controls[id];
+    // The shell sends its full desired state each call, so a missing rbwHz
+    // means the user cleared it: back to auto.
+    desired.rbwHz = Number.isFinite(cfg.rbwHz) ? cfg.rbwHz : undefined;
+    const ctl = cfg.controls && typeof cfg.controls === 'object' ? cfg.controls : {};
+    if (typeof ctl.preamp === 'boolean') desired.controls.preamp = ctl.preamp;
+    if (ctl.attenDb === null || Number.isFinite(ctl.attenDb)) {
+      desired.controls.attenDb =
+        ctl.attenDb === null
+          ? null
+          : Math.min(
+              this.limits.attenMaxDb,
+              Math.max(
+                0,
+                Math.round(ctl.attenDb / this.limits.attenStepDb) * this.limits.attenStepDb
+              )
+            );
     }
     return this.#apply(desired);
   }
@@ -215,8 +231,8 @@ class SsaAdapter {
       const rbwSet = Number.isFinite(desired.rbwHz);
       if (rbwSet) {
         await c.write(':SENS:BWID:RES:AUTO OFF');
-        await c.write(`:SENS:BWID:RES ${desired.rbwHz}`);
-      } else if (!this.setupDone) {
+        await c.write(`:SENS:BWID:RES ${Math.round(desired.rbwHz)}`);
+      } else {
         await c.write(':SENS:BWID:RES:AUTO ON');
       }
 

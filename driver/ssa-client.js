@@ -46,6 +46,12 @@ export function isSupportedModel(identity) {
   );
 }
 
+// Defense in depth: one command per line, so a stray value cannot smuggle in
+// a second command. Rejects only the call; the connection is unaffected.
+const isSafeCommand = (cmd) => !/[\n\r;]/.test(cmd);
+const unsafeCommand = () =>
+  new Error('refusing SCPI command containing a line break or ";"');
+
 export class SsaClient {
   #socket = null;
   #buffered = '';
@@ -147,11 +153,13 @@ export class SsaClient {
 
   /** Send a command that has no reply. */
   write(cmd) {
+    if (!isSafeCommand(cmd)) return Promise.reject(unsafeCommand());
     return this.#send(cmd);
   }
 
   /** Send a query and resolve with its one reply line. */
   query(cmd, { timeoutMs } = {}) {
+    if (!isSafeCommand(cmd)) return Promise.reject(unsafeCommand());
     const ms = timeoutMs ?? this.replyTimeoutMs;
     return new Promise((resolve, reject) => {
       const waiter = { resolve, reject, timer: null };

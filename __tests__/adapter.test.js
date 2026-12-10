@@ -257,3 +257,27 @@ test('applyConfig: the one-time setup is applied', async () => {
   const setups = fake.commands.filter((c) => c === ':INIT:CONT OFF').length;
   assert.equal(setups, 1, 'setup runs once per open');
 });
+
+test('applyConfig: clearing the RBW returns the analyzer to auto', async () => {
+  const set = await configure({ rbwHz: 10_000 });
+  assert.equal(set.body.rbwHz, 10_000);
+  assert.equal(fake.state.rbwAuto, false);
+  const res = await configure({ rbwHz: null });
+  assert.equal(res.status, 200);
+  assert.equal(fake.state.rbwAuto, true);
+  assert.equal(res.body.rbwHz, undefined);
+  assert.equal(typeof res.body.resolved.rbwHz, 'number');
+});
+
+test('applyConfig: control values of the wrong type never reach the analyzer', async () => {
+  await configure({ controls: { attenDb: 20, preamp: false } });
+  const res = await configure({
+    controls: { attenDb: '10\n*RST', preamp: 'yes' },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(fake.commands.some((c) => c.includes('*RST')), false);
+  assert.equal(res.body.controls.attenDb, 20);
+  assert.equal(res.body.controls.preamp, false);
+  const odd = await configure({ controls: { attenDb: 200.4 } });
+  assert.equal(odd.body.controls.attenDb, 51);
+});

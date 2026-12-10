@@ -206,3 +206,16 @@ test('close() with a query pending rejects it, is not fatal, and never crashes',
     await fake.close();
   }
 });
+
+test('a command with a line break or ";" is refused without killing the connection', () =>
+  withFake(async (client, fake) => {
+    let fatal = 0;
+    client.onFatal = () => fatal++;
+    const refusal = /refusing SCPI command containing a line break or ";"/;
+    await assert.rejects(client.write(':SENS:FREQ:STAR 1\n*RST'), refusal);
+    await assert.rejects(client.write(':SENS:FREQ:STAR 1;*RST'), refusal);
+    await assert.rejects(client.query('*IDN?\r\n*RST'), refusal);
+    assert.equal(fake.commands.some((c) => c.includes('*RST')), false);
+    assert.equal((await client.identify()).model, 'SSA3021X');
+    assert.equal(fatal, 0);
+  }));
