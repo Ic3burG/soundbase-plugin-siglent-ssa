@@ -166,3 +166,94 @@ test('close() unregisters the device, closes the socket, and is idempotent', asy
     await other.close();
   }
 });
+
+const configure = (body) => request('POST', `${DEVICE_PATH}/configuration`, body);
+
+test('applyConfig: an RBW never set comes back as resolved.rbwHz', async () => {
+  const res = await configure({ startHz: 470_000_000, stopHz: 616_000_000 });
+  assert.equal(res.status, 200);
+  assert.equal(typeof res.body.resolved.rbwHz, 'number');
+  assert.equal(res.body.rbwHz, undefined);
+});
+
+test('applyConfig: the point count is always 751', async () => {
+  for (const pointCount of [2001, 101]) {
+    const res = await configure({ pointCount });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.pointCount, 751);
+  }
+});
+
+test('applyConfig: frequencies are clamped to the model limits', async () => {
+  const res = await configure({ startHz: 0, stopHz: 9e9 });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.startHz, 9_000);
+  assert.equal(res.body.stopHz, 2_100_000_000);
+  const back = await configure({ startHz: 470_000_000, stopHz: 616_000_000 });
+  assert.equal(back.body.startHz, 470_000_000);
+  assert.equal(back.body.stopHz, 616_000_000);
+});
+
+test('applyConfig: RBW snaps to a supported step and is echoed', async () => {
+  const res = await configure({ rbwHz: 12_345 });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.rbwHz, 10_000);
+});
+
+test('applyConfig: the ref level is limited by the preamp', async () => {
+  // The shell overwrites the echoed refLevelDbm with the requested one (see
+  // spectrumAnalyzerSession.js buildEffective), so over HTTP only the analyzer
+  // shows the clamp; the adapter's own return is checked directly.
+  const res = await configure({ controls: { preamp: true }, refLevelDbm: -20 });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.controls.preamp, true);
+  assert.equal(fake.state.refLevelDbm, -40);
+
+  const other = await startFakeSsa();
+  const adapter = createSpectrumAnalyzerAdapter(
+    {
+      id: `net:127.0.0.1:${other.port}`,
+      transport: { kind: 'network', host: '127.0.0.1', port: other.port },
+    },
+    {}
+  );
+  try {
+    await adapter.open();
+    const effective = await adapter.applyConfig({
+      controls: { preamp: true },
+      refLevelDbm: -20,
+    });
+    assert.equal(effective.refLevelDbm, -40);
+  } finally {
+    await adapter.close();
+    await other.close();
+  }
+});
+
+test('applyConfig: controls left out stay as they were', async () => {
+  await configure({ controls: { attenDb: 20 } });
+  const res = await configure({ controls: { preamp: false } });
+  assert.equal(res.body.controls.attenDb, 20);
+  assert.equal(res.body.controls.preamp, false);
+});
+
+test('applyConfig: a null attenuation means auto', async () => {
+  const res = await configure({ controls: { attenDb: null } });
+  assert.equal(fake.state.attenAuto, true);
+  assert.equal(res.body.controls.attenDb, null);
+});
+
+test('applyConfig: resolved.sweepTimeMs is the analyzer sweep time', async () => {
+  const res = await configure({});
+  assert.equal(res.body.resolved.sweepTimeMs, 20);
+});
+
+test('applyConfig: the one-time setup is applied', async () => {
+  assert.equal(fake.state.continuous, false);
+  assert.equal(fake.state.traceMode, 'WRIT');
+  assert.equal(fake.state.detector, 'POS');
+  assert.equal(fake.state.vbwAuto, true);
+  assert.equal(fake.state.sweepTimeAuto, true);
+  const setups = fake.commands.filter((c) => c === ':INIT:CONT OFF').length;
+  assert.equal(setups, 1, 'setup runs once per open');
+});

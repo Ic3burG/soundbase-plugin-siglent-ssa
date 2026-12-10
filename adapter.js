@@ -69,10 +69,6 @@ function addressOf(device) {
   throw new Error(`device ${device.id} has no address`);
 }
 
-const notImplemented = () => {
-  throw new Error('not implemented');
-};
-
 class SsaAdapter {
   constructor(device, pluginConfig, options) {
     const { host, port } = addressOf(device);
@@ -161,15 +157,109 @@ class SsaAdapter {
     };
   }
 
-  applyConfig = notImplemented;
-  startSweep = notImplemented;
-  stopSweep = notImplemented;
+  async applyConfig(cfg = {}) {
+    const prev = this.desired ?? { controls: {} };
+    const desired = { ...prev, controls: { ...prev.controls } };
+    for (const key of ['startHz', 'stopHz', 'rbwHz', 'refLevelDbm']) {
+      if (Number.isFinite(cfg[key])) desired[key] = cfg[key];
+    }
+    for (const id of ['preamp', 'attenDb']) {
+      if (cfg.controls && id in cfg.controls) desired.controls[id] = cfg.controls[id];
+    }
+    return this.#apply(desired);
+  }
+
+  startSweep = () => {
+    throw new Error('not implemented');
+  };
+  stopSweep = this.startSweep;
 
   // Completed in Task 7 (idle restore).
   async close() {
     this.#unregister();
     this.client?.close();
     this.client = null;
+  }
+
+  /**
+   * Write the merged desired config, read everything back, and return the
+   * effective configuration. Also the path Task 7 uses to re-apply after an
+   * idle restore. One exclusive block: the client lock is not reentrant.
+   */
+  #apply(desired) {
+    const c = this.client;
+    const l = this.limits;
+    const clamp = (v) => Math.min(l.maxFrequencyHz, Math.max(l.minFrequencyHz, v));
+    return c.exclusive(async () => {
+      if (!this.setupDone) {
+        await c.write(':INIT:CONT OFF');
+        await c.write(':TRAC1:MODE WRIT');
+        await c.write(':SENS:DET:TRAC1 POS');
+        await c.write(':SENS:BWID:VID:AUTO ON');
+        await c.write(':SENS:SWE:TIME:AUTO ON');
+      }
+
+      const startHz = clamp(
+        Math.round(desired.startHz ?? this.effective?.startHz ?? this.snapshot.startHz)
+      );
+      const stopHz = clamp(
+        Math.round(desired.stopHz ?? this.effective?.stopHz ?? this.snapshot.stopHz)
+      );
+      const currentStop = this.effective?.stopHz ?? this.snapshot.stopHz;
+      const order =
+        startHz > currentStop
+          ? [[':SENS:FREQ:STOP', stopHz], [':SENS:FREQ:STAR', startHz]]
+          : [[':SENS:FREQ:STAR', startHz], [':SENS:FREQ:STOP', stopHz]];
+      for (const [cmd, v] of order) await c.write(`${cmd} ${v}`);
+
+      const rbwSet = Number.isFinite(desired.rbwHz);
+      if (rbwSet) {
+        await c.write(':SENS:BWID:RES:AUTO OFF');
+        await c.write(`:SENS:BWID:RES ${desired.rbwHz}`);
+      } else if (!this.setupDone) {
+        await c.write(':SENS:BWID:RES:AUTO ON');
+      }
+
+      const { preamp, attenDb } = desired.controls;
+      if (preamp !== undefined) {
+        await c.write(`:SENS:POW:RF:GAIN:STAT ${preamp ? 'ON' : 'OFF'}`);
+      }
+      if (attenDb === null) {
+        await c.write(':SENS:POW:RF:ATT:AUTO ON');
+      } else if (attenDb !== undefined) {
+        await c.write(':SENS:POW:RF:ATT:AUTO OFF');
+        await c.write(`:SENS:POW:RF:ATT ${attenDb}`);
+      }
+      const refSet = Number.isFinite(desired.refLevelDbm);
+      if (refSet) await c.write(`:DISP:WIND:TRAC:Y:RLEV ${desired.refLevelDbm}`);
+
+      const effective = {
+        startHz: await c.number(':SENS:FREQ:STAR?'),
+        stopHz: await c.number(':SENS:FREQ:STOP?'),
+        pointCount: POINT_COUNT,
+      };
+      const rbwHz = await c.number(':SENS:BWID:RES?');
+      const resolved = {};
+      if (rbwSet) effective.rbwHz = rbwHz;
+      else resolved.rbwHz = rbwHz;
+      if (refSet || this.effective?.refLevelDbm !== undefined) {
+        effective.refLevelDbm = await c.number(':DISP:WIND:TRAC:Y:RLEV?');
+      }
+      effective.controls = {
+        preamp: await c.bool(':SENS:POW:RF:GAIN:STAT?'),
+        attenDb: (await c.bool(':SENS:POW:RF:ATT:AUTO?'))
+          ? null
+          : await c.number(':SENS:POW:RF:ATT?'),
+      };
+      resolved.sweepTimeMs = Math.round((await c.number(':SENS:SWE:TIME?')) * 1000);
+      effective.resolved = resolved;
+      await c.opc();
+
+      this.setupDone = true;
+      this.desired = desired;
+      this.effective = effective;
+      return effective;
+    });
   }
 
   #unregister() {
