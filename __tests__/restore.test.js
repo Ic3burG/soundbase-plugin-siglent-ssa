@@ -286,3 +286,29 @@ test('apply and restore wait out a user sweep longer than the reply timeout', as
   assert.equal(fatals(), 0);
   assert.deepEqual(log, []);
 });
+
+test('a restore that throws still turns continuous sweep back on', async (t) => {
+  // a snapshot value the client refuses to send makes restoreState throw
+  // before it reaches :INIT:CONT ON
+  const { fake, adapter, log } = await setup(t, {
+    before: (f) => {
+      userSpan(f);
+      f.state.detector = 'POS;X';
+    },
+  });
+  await adapter.applyConfig(SB_SPAN);
+  assert.equal(fake.state.continuous, false);
+  await adapter.close();
+  assert.equal(fake.state.continuous, true);
+  assert.ok(log.some((l) => /restore failed/.test(l)), JSON.stringify(log));
+});
+
+test('a throwing onFatal is logged, not thrown', async (t) => {
+  const { fake, adapter, log } = await setup(t);
+  await adapter.applyConfig(SB_SPAN);
+  adapter.onFatal = () => {
+    throw new Error('shell bug');
+  };
+  fake.dropConnections();
+  await waitFor(() => log.some((l) => /onFatal threw: shell bug/.test(l)));
+});

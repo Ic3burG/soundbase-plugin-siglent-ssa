@@ -9,6 +9,7 @@ import {
   PRODUCT,
   createSpectrumAnalyzerAdapter,
   discoverDevices,
+  parseAddresses,
 } from '../adapter.js';
 
 const fake = await startFakeSsa();
@@ -73,6 +74,24 @@ test('empty and spaced address entries are tolerated', async () => {
   const found = await discoverDevices({ addresses: ` , 127.0.0.1:1 ,, ` });
   assert.deepEqual(found, []);
   assert.deepEqual(await discoverDevices({}), []);
+});
+
+test('address entries without a host or with a bad port are skipped', async () => {
+  assert.deepEqual(parseAddresses('10.0.0.5, 10.0.0.6:5026'), [
+    { host: '10.0.0.5', port: 5025 },
+    { host: '10.0.0.6', port: 5026 },
+  ]);
+  for (const bad of [':5025', '10.0.0.5:abc', '10.0.0.5:0', '10.0.0.5:70000', '10.0.0.5:']) {
+    assert.deepEqual(parseAddresses(bad), [], bad);
+  }
+  // ":port" would be localhost to Node, and an analyzer is listening there
+  const other = await startFakeSsa();
+  try {
+    assert.deepEqual(await discoverDevices({ addresses: `:${other.port}` }), []);
+    assert.deepEqual(other.commands, []);
+  } finally {
+    await other.close();
+  }
 });
 
 test('open() reports capabilities and exactly the two controls', async () => {

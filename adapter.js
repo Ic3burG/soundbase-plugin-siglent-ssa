@@ -27,17 +27,22 @@ const deviceFor = (host, port, model) => ({
   transport: { kind: 'network', host, port },
 });
 
-/** "192.168.1.50, 192.168.1.51:5026" -> [{host, port}, ...] */
-function parseAddresses(raw) {
+/**
+ * "192.168.1.50, 192.168.1.51:5026" -> [{host, port}, ...]. An entry with no
+ * host (":5025" would mean localhost to Node) or a port that is not 1-65535
+ * is skipped rather than guessed at.
+ */
+export function parseAddresses(raw) {
   if (typeof raw !== 'string') return [];
-  return raw
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .map((entry) => {
-      const [host, port] = entry.split(':');
-      return { host, port: Number(port) || DEFAULT_PORT };
-    });
+  const out = [];
+  for (const entry of raw.split(',').map((e) => e.trim())) {
+    const match = /^([^:\s]+)(?::(\d+))?$/.exec(entry);
+    if (!match) continue;
+    const port = match[2] === undefined ? DEFAULT_PORT : Number(match[2]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    out.push({ host: match[1], port });
+  }
+  return out;
 }
 
 /**
@@ -399,6 +404,14 @@ class SsaAdapter {
       }
     } catch (err) {
       log(`restore failed: ${err?.message ?? err}`);
+      // never leave the analyzer in single sweep while the socket is up
+      if (c.connected) {
+        try {
+          await resume();
+        } catch (resumeErr) {
+          log(`resuming continuous sweep failed: ${resumeErr?.message ?? resumeErr}`);
+        }
+      }
     }
   }
 
@@ -543,11 +556,15 @@ class SsaAdapter {
     this.#fatalReported = true;
     this.#loop = null;
     const message = cause?.message ?? String(cause);
-    this.onFatal?.(
-      new Error(
-        `lost connection to SSA3021X at ${this.host}:${this.port}: ${message}`
-      )
-    );
+    try {
+      this.onFatal?.(
+        new Error(
+          `lost connection to SSA3021X at ${this.host}:${this.port}: ${message}`
+        )
+      );
+    } catch (err) {
+      this.options.log(`onFatal threw: ${err?.message ?? err}`);
+    }
   }
 
   #unregister() {

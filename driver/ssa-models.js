@@ -14,8 +14,12 @@ const LIMITS = {
   },
 };
 
+// Prefix match, as isSupportedModel accepts it: "SSA3021X Plus" and other
+// variants of a model take that model's limits.
 export function modelLimits(model) {
-  const l = LIMITS[model];
+  const name = String(model ?? '');
+  const key = Object.keys(LIMITS).find((k) => name.startsWith(k));
+  const l = key && LIMITS[key];
   if (!l) throw new Error(`unsupported model ${model}`);
   return { ...l, rbwHz: [...l.rbwHz] };
 }

@@ -10,9 +10,11 @@ const CONNECT_TIMEOUT_MS = 3_000;
 const TRACE_POINTS = 751;
 const MAX_BUFFER = 1_048_576; // 1 MiB without a line end
 
-/** Parse a SCPI number; null for non-finite or the 9.9E37 "not a number". */
+/** Parse a SCPI number; null for empty, non-finite or the 9.9E37 "not a number". */
 export function parseScpiNumber(text) {
-  const v = Number(String(text).trim());
+  const trimmed = String(text ?? '').trim();
+  if (trimmed === '') return null; // Number('') would be 0
+  const v = Number(trimmed);
   if (!Number.isFinite(v) || Math.abs(v) >= 9.9e37) return null;
   return v;
 }
@@ -85,6 +87,8 @@ export class SsaClient {
       s.once('connect', () => {
         clearTimeout(timer);
         s.setNoDelay(true);
+        // a pulled cable shows up as a dead socket even while nothing is sent
+        s.setKeepAlive(true, 5_000);
         resolve(s);
       });
       s.once('error', (err) => {

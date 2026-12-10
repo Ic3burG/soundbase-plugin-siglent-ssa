@@ -25,6 +25,9 @@ test('parseScpiNumber', () => {
   assert.equal(parseScpiNumber('4.700000000E+08'), 470000000);
   assert.equal(parseScpiNumber('9.91E37'), null);
   assert.equal(parseScpiNumber('abc'), null);
+  assert.equal(parseScpiNumber(''), null);
+  assert.equal(parseScpiNumber('  \t'), null);
+  assert.equal(parseScpiNumber('0'), 0);
 });
 
 test('parseTrace', () => {

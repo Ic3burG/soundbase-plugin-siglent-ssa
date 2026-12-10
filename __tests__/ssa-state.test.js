@@ -112,4 +112,7 @@ test('isLeftoverSnapshot', () => {
 test('modelLimits', () => {
   assert.equal(modelLimits('SSA3021X').maxFrequencyHz, 2_100_000_000);
   assert.throws(() => modelLimits('XYZ'), /unsupported model XYZ/);
+  // the same prefix isSupportedModel accepts
+  assert.equal(modelLimits('SSA3021X Plus').maxFrequencyHz, 2_100_000_000);
+  assert.throws(() => modelLimits('SSA3032X'), /unsupported model/);
 });
