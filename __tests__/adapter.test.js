@@ -403,9 +403,12 @@ function directAdapter(other, options) {
 }
 
 test('sweeping: a sweep slower than the reply timeout and its reported time still completes (2x bound)', async () => {
-  // reports 0.3 s but takes ~0.5 s: only 2x sweep time + slack (650 ms) covers it
-  const slow = await startFakeSsa({ sweepTimeS: 0.3, sweepOverrunS: 0.2 });
-  const adapter = directAdapter(slow, { replyTimeoutMs: 100, opcSlackMs: 50 });
+  // reports 0.8 s but takes 1.3 s. Only 2x sweep time + slack (1700 ms)
+  // covers it; 1x + slack (900 ms), the slack alone (100 ms) and the reply
+  // timeout (1000 ms) all fall short. Margins of 300 ms or more either way,
+  // so coarse CI timers cannot blur them.
+  const slow = await startFakeSsa({ sweepTimeS: 0.8, sweepOverrunS: 0.5 });
+  const adapter = directAdapter(slow, { replyTimeoutMs: 1000, opcSlackMs: 100 });
   let fatal = 0;
   let failNow;
   const failed = new Promise((_, reject) => (failNow = reject));
@@ -418,8 +421,8 @@ test('sweeping: a sweep slower than the reply timeout and its reported time stil
     await adapter.applyConfig({ startHz: 470e6, stopHz: 616e6 });
     const got = new Promise((resolve) => adapter.startSweep(resolve));
     const guard = new AbortController();
-    const bound = sleep(3_000, null, { signal: guard.signal }).then(() => {
-      throw new Error('no trace in 3s');
+    const bound = sleep(5_000, null, { signal: guard.signal }).then(() => {
+      throw new Error('no trace in 5s');
     });
     bound.catch(() => {});
     let trace;

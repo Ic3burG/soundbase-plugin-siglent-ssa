@@ -74,15 +74,20 @@ test('stop restores after the idle delay', async (t) => {
 });
 
 test('a restart inside the delay restores nothing', async (t) => {
-  const { fake, adapter } = await setup(t, { before: userSpan });
+  // a 300 ms delay keeps the restart well inside it on coarse (~15 ms) timers
+  const { fake, adapter } = await setup(t, {
+    before: userSpan,
+    options: { idleRestoreMs: 300 },
+  });
   await adapter.applyConfig(SB_SPAN);
   const box = {};
   await adapter.startSweep(sweepInto(box));
   await nextTrace(box);
   await adapter.stopSweep();
-  await sleep(20);
+  await sleep(100);
   await adapter.startSweep(sweepInto(box));
-  await sleep(120);
+  // past the delay: a timer the restart failed to cancel would have fired
+  await sleep(450);
   assert.equal(fake.state.startHz, 470e6);
   assert.equal(fake.state.stopHz, 616e6);
   assert.equal(fake.state.continuous, false);
