@@ -136,6 +136,8 @@ test('write on a dead socket rejects and fires onFatal', () =>
   withFake(async (client, fake) => {
     let fatal = 0;
     client.onFatal = () => fatal++;
+    // a reply proves the fake has accepted the socket it is about to drop
+    await client.identify();
     fake.dropConnections();
     await new Promise((r) => setTimeout(r, 50));
     await assert.rejects(client.write(':INIT:IMM'));
@@ -151,6 +153,8 @@ test('connect twice throws', () =>
 test('an oversized reply without a line end is fatal', () =>
   withFake(async (client, fake) => {
     const fatal = new Promise((resolve) => (client.onFatal = resolve));
+    // a reply proves the fake has accepted the socket it writes to
+    await client.identify();
     fake.sendOversizeLine();
     const err = await fatal;
     assert.match(err.message, /exceeded 1 MiB without a line end/);
