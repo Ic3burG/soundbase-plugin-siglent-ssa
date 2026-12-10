@@ -1,0 +1,141 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  SsaClient,
+  parseScpiNumber,
+  parseTrace,
+  isSupportedModel,
+  probe,
+} from '../driver/ssa-client.js';
+import { startFakeSsa } from '../driver/fake-ssa.js';
+
+async function withFake(fn, opts) {
+  const fake = await startFakeSsa(opts);
+  const client = new SsaClient({ host: '127.0.0.1', port: fake.port });
+  try {
+    await client.connect();
+    await fn(client, fake);
+  } finally {
+    client.close();
+    await fake.close();
+  }
+}
+
+test('parseScpiNumber', () => {
+  assert.equal(parseScpiNumber('4.700000000E+08'), 470000000);
+  assert.equal(parseScpiNumber('9.91E37'), null);
+  assert.equal(parseScpiNumber('abc'), null);
+});
+
+test('parseTrace', () => {
+  const vals = Array.from({ length: 751 }, (_, i) => -90 - (i % 5));
+  assert.equal(parseTrace(vals.join(',') + ',').length, 751);
+  assert.throws(() => parseTrace(vals.slice(1).join(',')), /expected 751/);
+  const bad = vals.map(String);
+  bad[1] = 'x';
+  assert.throws(() => parseTrace(bad.join(',')), /bad field "x"/);
+});
+
+test('isSupportedModel', () => {
+  assert.equal(
+    isSupportedModel({ manufacturer: 'Rigol', model: 'DSA815' }),
+    false
+  );
+  assert.equal(
+    isSupportedModel({ manufacturer: 'Siglent Technologies', model: 'SSA3021X' }),
+    true
+  );
+});
+
+test('identify against the fake', () =>
+  withFake(async (client) => {
+    const id = await client.identify();
+    assert.equal(id.model, 'SSA3021X');
+    assert.equal(id.serial, 'SSA3XFAKE00001');
+    assert.equal(isSupportedModel(id), true);
+  }));
+
+test('write then query a setting', () =>
+  withFake(async (client) => {
+    await client.write(':SENS:FREQ:STAR 470000000');
+    assert.equal(await client.number(':SENS:FREQ:STAR?'), 470e6);
+  }));
+
+test('sweep, opc, trace', () =>
+  withFake(async (client) => {
+    await client.write(':INIT:IMM');
+    await client.opc();
+    const trace = await client.traceData();
+    assert.equal(trace.length, 751);
+    assert.equal(trace.indexOf(Math.max(...trace)), 250);
+  }));
+
+test('probe returns null for nothing listening', async () => {
+  assert.equal(await probe({ host: '127.0.0.1', port: 1 }), null);
+});
+
+test('probe identifies the fake', async () => {
+  const fake = await startFakeSsa();
+  try {
+    const id = await probe({ host: '127.0.0.1', port: fake.port });
+    assert.equal(id.model, 'SSA3021X');
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a dropped connection rejects the pending query and fires onFatal once', () =>
+  withFake(
+    async (client, fake) => {
+      let fatal = 0;
+      client.onFatal = () => fatal++;
+      await client.write(':INIT:IMM');
+      const pending = client.query('*OPC?');
+      await new Promise((r) => setTimeout(r, 50));
+      fake.dropConnections();
+      await assert.rejects(pending);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(fatal, 1);
+    },
+    { sweepTimeS: 10 }
+  ));
+
+test('close() is not fatal', async () => {
+  const fake = await startFakeSsa();
+  const client = new SsaClient({ host: '127.0.0.1', port: fake.port });
+  await client.connect();
+  let fatal = 0;
+  client.onFatal = () => fatal++;
+  client.close();
+  await new Promise((r) => setTimeout(r, 50));
+  await fake.close();
+  assert.equal(fatal, 0);
+});
+
+test('a timed-out query rejects and leaves the client usable', () =>
+  withFake(async (client) => {
+    await assert.rejects(client.query('FOO?', { timeoutMs: 20 }), /no reply/);
+    assert.equal((await client.identify()).model, 'SSA3021X');
+  }));
+
+test('exclusive blocks never interleave', () =>
+  withFake(async (client, fake) => {
+    const block = (tag) =>
+      client.exclusive(async () => {
+        await client.write(`:SENS:FREQ:STAR ${tag}`);
+        await new Promise((r) => setTimeout(r, 20));
+        await client.query('*IDN?');
+        await client.write(`:SENS:FREQ:STOP ${tag}`);
+      });
+    await Promise.all([block(1), block(2)]);
+    await client.query('*IDN?'); // writes have no reply; this syncs the log
+    fake.commands.pop();
+    assert.deepEqual(fake.commands, [
+      ':SENS:FREQ:STAR 1',
+      '*IDN?',
+      ':SENS:FREQ:STOP 1',
+      ':SENS:FREQ:STAR 2',
+      '*IDN?',
+      ':SENS:FREQ:STOP 2',
+    ]);
+  }));
