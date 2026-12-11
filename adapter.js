@@ -301,8 +301,16 @@ class SsaAdapter {
         try {
           values = await c.exclusive(async () => {
             const sweepTimeMs = this.effective?.resolved?.sweepTimeMs ?? 0;
+            // Right after a takeover the sweep it restarted may still be
+            // running, and ours starts after it: allow for both.
+            const sweeps = this.sweepInProgress ? 4 : 2;
+            this.sweepInProgress = false;
+            // *OPC? only ever in single sweep: in continuous sweep the
+            // SSA3021X never answers it and hangs until power-cycled. Assert
+            // it every time, in case continuous was pressed on the front panel.
+            await c.write(':INIT:CONT OFF');
             await c.write(':INIT:IMM');
-            await c.opc({ timeoutMs: sweepTimeMs * 2 + this.options.opcSlackMs });
+            await c.opc({ timeoutMs: sweepTimeMs * sweeps + this.options.opcSlackMs });
             return c.traceData();
           });
         } catch (err) {
@@ -389,19 +397,20 @@ class SsaAdapter {
     const c = this.client;
     const log = this.options.log;
     this.setupDone = false;
-    // a slow user sweep restarts on :INIT:CONT ON; *OPC? waits for it
-    const opcTimeoutMs = this.#opcTimeoutMs(this.snapshot.sweepTimeS * 1000);
+    // No *OPC? after continuous sweep is on: the SSA3021X never answers it and
+    // its command service hangs until power-cycled.
+    // A plain query (answered in any sweep mode) confirms it landed.
     const resume = () =>
       c.exclusive(async () => {
         await c.write(':INIT:CONT ON');
-        await c.opc({ timeoutMs: opcTimeoutMs });
+        if (!(await c.bool(':INIT:CONT?'))) log('continuous sweep did not resume');
       });
     try {
       if (isLeftoverSnapshot(this.snapshot)) {
         await resume();
         return;
       }
-      const diffs = await restoreState(c, this.snapshot, { opcTimeoutMs });
+      const diffs = await restoreState(c, this.snapshot);
       if (diffs.length > 0) {
         log(`restore incomplete: ${diffs.join('; ')}`);
         await resume();
@@ -442,7 +451,10 @@ class SsaAdapter {
     const clamp = (v) => Math.min(l.maxFrequencyHz, Math.max(l.minFrequencyHz, v));
     return c.exclusive(async () => {
       if (!this.setupDone) {
-        await c.write(':INIT:CONT OFF');
+        // Continuous while the settings change, so the analyzer restarts its
+        // sweep with ours instead of finishing one already running (the
+        // user's, or a long one left by a session that never restored).
+        await c.write(':INIT:CONT ON');
         await c.write(':TRAC1:MODE WRIT');
         await c.write(':SENS:DET:TRAC1 POS');
         await c.write(':SENS:BWID:VID:AUTO ON');
@@ -512,14 +524,15 @@ class SsaAdapter {
       };
       resolved.sweepTimeMs = Math.round((await c.number(':SENS:SWE:TIME?')) * 1000);
       effective.resolved = resolved;
-      // the setup's :INIT:CONT OFF may leave the user's (slow) sweep to finish
-      await c.opc({
-        timeoutMs: this.#opcTimeoutMs(
-          this.snapshot.sweepTimeS * 1000,
-          this.effective?.resolved?.sweepTimeMs ?? 0,
-          resolved.sweepTimeMs
-        ),
-      });
+      // Single sweep from here; the sweep in progress (ours, at most
+      // maxSweepTimeMs) finishes, and the loop's first *OPC? allows for it.
+      // No *OPC? here: nothing to wait for. A plain query (answered in any
+      // sweep mode) confirms the switch, and every write before it, landed.
+      await c.write(':INIT:CONT OFF');
+      if (!this.setupDone) this.sweepInProgress = true;
+      if (await c.bool(':INIT:CONT?')) {
+        throw new Error('the analyzer stayed in continuous sweep');
+      }
 
       this.setupDone = true;
       this.desired = desired;
@@ -587,11 +600,6 @@ class SsaAdapter {
     }
   }
 
-  /** *OPC? may wait out a whole sweep: twice the longest one, plus slack. */
-  #opcTimeoutMs(...sweepTimesMs) {
-    const longest = Math.max(0, ...sweepTimesMs.filter(Number.isFinite));
-    return longest * 2 + this.options.opcSlackMs;
-  }
 
   /** Report a dead transport to the shell once per open. */
   #fatal(cause) {

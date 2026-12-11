@@ -66,12 +66,34 @@ test('write then query a setting', () =>
 
 test('sweep, opc, trace', () =>
   withFake(async (client) => {
+    await client.write(':INIT:CONT OFF');
     await client.write(':INIT:IMM');
     await client.opc();
     const trace = await client.traceData();
     assert.equal(trace.length, 751);
     assert.equal(trace.indexOf(Math.max(...trace)), 250);
   }));
+
+test('fake: *OPC? in continuous sweep never answers and hangs it, as the SSA3021X does', async () => {
+  const fake = await startFakeSsa();
+  const client = new SsaClient({ host: '127.0.0.1', port: fake.port, replyTimeoutMs: 150 });
+  client.onFatal = () => {};
+  try {
+    await client.connect();
+    assert.equal(fake.state.continuous, true);
+    await assert.rejects(client.opc(), /no reply/);
+    assert.equal(fake.hung, true);
+    // every connection, until power-cycled
+    const other = new SsaClient({ host: '127.0.0.1', port: fake.port, replyTimeoutMs: 150 });
+    other.onFatal = () => {};
+    await other.connect();
+    await assert.rejects(other.query('*IDN?'), /no reply/);
+    other.close();
+  } finally {
+    client.close();
+    await fake.close();
+  }
+});
 
 test('probe returns null for nothing listening', async () => {
   assert.equal(await probe({ host: '127.0.0.1', port: 1 }), null);

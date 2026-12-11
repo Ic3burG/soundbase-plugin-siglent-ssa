@@ -96,12 +96,32 @@ export async function startFakeSsa({
   };
   const rejected = new Set();
   const stuck = new Set();
-  const garbled = new Set();
+  const garbled = new Map(); // query -> good replies still to send first
   const held = new Map();
   const commands = [];
   const sockets = new Set();
   const timers = new Set();
-  let sweepStartedAt = 0;
+  // When the sweep in progress ends. Seen on the SSA3021X: :INIT:CONT OFF
+  // lets the sweep in progress finish and *OPC? waits for it; in continuous
+  // sweep *OPC? never answers and the command service stays hung (for every
+  // connection) until the instrument is power-cycled. Assumed, not yet
+  // checked on the instrument: a settings change restarts a continuous sweep
+  // with the new settings, and :INIT:IMM during a sweep starts the next one
+  // only after it (the pessimistic choice).
+  let sweepEndsAt = 0;
+  let hung = false;
+  const sweepMs = () =>
+    ((autoSweepTimeS && state.sweepTimeAuto ? autoSweepTimeS(state) : sweepTimeS) +
+      sweepOverrunS) *
+    1000;
+  // a (re)started sweep replaces the one in progress
+  const startSweep = () => {
+    sweepEndsAt = Date.now() + sweepMs();
+  };
+  // :INIT:IMM queues behind a sweep in progress
+  const queueSweep = () => {
+    sweepEndsAt = Math.max(Date.now(), sweepEndsAt) + sweepMs();
+  };
 
   const sleep = (ms) =>
     new Promise((resolve) => {
@@ -122,25 +142,29 @@ export async function startFakeSsa({
 
   // returns a reply line, or undefined for commands that get none
   async function handle(line) {
+    if (hung) return;
     const [head, arg] = line.split(/\s+/, 2);
     const key = head.toUpperCase();
     switch (key) {
       case '*IDN?':
         return state.idn;
       case ':INIT:IMM':
-        sweepStartedAt = Date.now();
+        queueSweep();
         return;
       case ':INIT:CONT': {
-        // a change of sweep mode leaves a sweep to finish (worst case: one
-        // just started), and *OPC? waits for it
         const [field, parse] = settings[key];
         if (stuck.has(field) || rejected.delete(field)) return;
-        state[field] = parse(arg ?? '');
-        sweepStartedAt = Date.now();
+        const on = parse(arg ?? '');
+        if (on && !state.continuous) startSweep();
+        state[field] = on;
         return;
       }
       case '*OPC?': {
-        const wait = sweepStartedAt + (sweepTimeS + sweepOverrunS) * 1000 - Date.now();
+        if (state.continuous) {
+          hung = true;
+          return;
+        }
+        const wait = sweepEndsAt - Date.now();
         if (wait > 0) await sleep(wait);
         return '1';
       }
@@ -151,6 +175,7 @@ export async function startFakeSsa({
           const [field, parse] = settings[key];
           if (stuck.has(field) || rejected.delete(field)) return;
           state[field] = parse(arg ?? '');
+          if (state.continuous) startSweep();
           return;
         }
         if (key === ':SENS:SWE:TIME?' && autoSweepTimeS && state.sweepTimeAuto) {
@@ -189,8 +214,14 @@ export async function startFakeSsa({
             held.delete(line.toUpperCase());
             await sleep(holdMs);
           }
-          if (reply !== undefined && garbled.delete(line.toUpperCase())) {
-            reply = 'garbage';
+          const q = line.toUpperCase();
+          if (reply !== undefined && garbled.has(q)) {
+            const skip = garbled.get(q);
+            if (skip > 0) garbled.set(q, skip - 1);
+            else {
+              garbled.delete(q);
+              reply = 'garbage';
+            }
           }
           if (reply !== undefined && !socket.destroyed) {
             socket.write(`${reply}\n`);
@@ -217,9 +248,9 @@ export async function startFakeSsa({
     rejectAlways(field) {
       stuck.add(field);
     },
-    /** the next reply to this query (e.g. '*OPC?') is the line "garbage" */
-    garbleOnce(query) {
-      garbled.add(query.toUpperCase());
+    /** the next reply to this query (after `skip` good ones) is the line "garbage" */
+    garbleOnce(query, skip = 0) {
+      garbled.set(query.toUpperCase(), skip);
     },
     /** the next reply to this query comes `ms` late (and holds back later ones) */
     holdOnce(query, ms) {
@@ -229,6 +260,12 @@ export async function startFakeSsa({
     sendOversizeLine() {
       for (const s of sockets) s.write('x'.repeat(1_048_577));
     },
+    /** true once a *OPC? in continuous sweep hung the command service */
+    get hung() {
+      return hung;
+    },
+    /** a single sweep with the current settings starts now (e.g. one left running) */
+    startSweep,
     dropConnections() {
       for (const s of sockets) s.destroy();
     },

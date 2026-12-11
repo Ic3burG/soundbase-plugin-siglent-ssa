@@ -24,9 +24,10 @@ async function read(c) {
 
 // Order matters: preamp, then attenuation, then ref level (the analyzer caps
 // the ref level while the preamp is on and keeps the capped value after);
-// continuous sweep last so nothing restarts mid-change. *OPC? may then wait
-// out a whole sweep, so callers pass a timeout based on the sweep time.
-async function apply(c, s, { opcTimeoutMs } = {}) {
+// continuous sweep last so nothing restarts mid-change. Never *OPC? here:
+// in continuous sweep the SSA3021X never answers it and its command service
+// hangs until power-cycled. The caller's read-back confirms the writes.
+async function apply(c, s) {
   await c.write(`:SENS:FREQ:STAR ${s.startHz}`);
   await c.write(`:SENS:FREQ:STOP ${s.stopHz}`);
   await c.write(`:SENS:BWID:RES:AUTO ${onOff(s.rbwAuto)}`);
@@ -44,13 +45,11 @@ async function apply(c, s, { opcTimeoutMs } = {}) {
   await c.write(`:SENS:DET:TRAC1 ${s.detector}`);
   await c.write(`:TRAC1:MODE ${s.traceMode}`);
   await c.write(`:INIT:CONT ${onOff(s.continuous)}`);
-  await c.opc({ timeoutMs: opcTimeoutMs });
 }
 
 export const readState = (client) => client.exclusive(() => read(client));
 
-export const applyState = (client, s, options) =>
-  client.exclusive(() => apply(client, s, options));
+export const applyState = (client, s) => client.exclusive(() => apply(client, s));
 
 const close = (a, b) => Math.abs(a - b) <= 1e-8 * Math.max(Math.abs(a), Math.abs(b), 1);
 
@@ -85,12 +84,12 @@ export function stateDifferences(expected, actual) {
 }
 
 /** Apply, read back and compare; one retry. Returns what still differs. */
-export function restoreState(client, s, options) {
+export function restoreState(client, s) {
   return client.exclusive(async () => {
-    await apply(client, s, options);
+    await apply(client, s);
     let diffs = stateDifferences(s, await read(client));
     if (diffs.length === 0) return diffs;
-    await apply(client, s, options);
+    await apply(client, s);
     diffs = stateDifferences(s, await read(client));
     return diffs;
   });

@@ -25,6 +25,8 @@ async function setup(t, { before, fakeOptions, options } = {}) {
   adapter.onFatal = () => fatal++;
   t.after(async () => {
     await adapter.close();
+    // the SSA3021X hangs on *OPC? in continuous sweep: no path may send it
+    assert.equal(fake.hung, false, 'a *OPC? in continuous sweep hung the analyzer');
     await fake.close();
   });
   await adapter.open();
@@ -54,6 +56,11 @@ const waitFor = async (fn, ms = 3_000) => {
 };
 
 const count = (fake, line) => fake.commands.filter((c) => c === line).length;
+// gives-back: :INIT:CONT ON not followed by the takeover's :TRAC1:MODE WRIT
+const restores = (fake) =>
+  fake.commands.filter(
+    (c, i) => c === ':INIT:CONT ON' && fake.commands[i + 1] !== ':TRAC1:MODE WRIT'
+  ).length;
 
 test('stop restores after the idle delay', async (t) => {
   const { fake, adapter, log } = await setup(t, { before: userSpan });
@@ -91,7 +98,7 @@ test('a restart inside the delay restores nothing', async (t) => {
   assert.equal(fake.state.startHz, 470e6);
   assert.equal(fake.state.stopHz, 616e6);
   assert.equal(fake.state.continuous, false);
-  assert.equal(count(fake, ':INIT:CONT ON'), 0);
+  assert.equal(restores(fake), 0);
 });
 
 test("start after an idle restore re-applies SoundBase's config", async (t) => {
@@ -168,7 +175,7 @@ test('close before the idle timer restores once and the timer is cancelled', asy
   assert.equal(fake.state.startHz, 88e6);
   const after = fake.commands.length;
   await sleep(120);
-  assert.equal(count(fake, ':INIT:CONT ON'), 1);
+  assert.equal(restores(fake), 1);
   assert.equal(fake.commands.length, after, 'nothing written after close');
   assert.deepEqual(log, []);
 });
@@ -178,7 +185,7 @@ test('close twice restores once', async (t) => {
   await adapter.applyConfig(SB_SPAN);
   await Promise.all([adapter.close(), adapter.close()]);
   await adapter.close();
-  assert.equal(count(fake, ':INIT:CONT ON'), 1);
+  assert.equal(restores(fake), 1);
   assert.equal(fake.state.startHz, 88e6);
 });
 
@@ -230,9 +237,10 @@ test('a reclaim that fails part-way still gives the analyzer back on close', asy
   await waitFor(
     () => fake.state.continuous === true && fake.commands.at(-1) === ':INIT:CONT?'
   );
-  // the reclaim's apply writes :INIT:CONT OFF, then its *OPC? answers garbage
-  fake.garbleOnce('*OPC?');
-  await assert.rejects(adapter.startSweep(() => {}), /\*OPC\?/);
+  // the reclaim's snapshot reads :INIT:CONT? fine; its apply's check of
+  // single sweep (after the analyzer was switched) answers garbage
+  fake.garbleOnce(':INIT:CONT?', 1);
+  await assert.rejects(adapter.startSweep(() => {}));
   assert.equal(fake.state.continuous, false);
   await adapter.close();
   assert.equal(fake.state.continuous, true);
@@ -242,8 +250,9 @@ test('a reclaim that fails part-way still gives the analyzer back on close', asy
 
 test('a first apply that fails part-way is still given back by the idle timer', async (t) => {
   const { fake, adapter } = await setup(t, { before: userSpan });
-  fake.garbleOnce('*OPC?');
-  await assert.rejects(adapter.applyConfig(SB_SPAN), /\*OPC\?/);
+  // the apply's final check of single sweep answers garbage
+  fake.garbleOnce(':INIT:CONT?');
+  await assert.rejects(adapter.applyConfig(SB_SPAN));
   assert.equal(fake.state.continuous, false);
   await waitFor(
     () => fake.state.continuous === true && fake.commands.at(-1) === ':INIT:CONT?'
@@ -259,8 +268,8 @@ test('a reclaim that fails part-way is given back by the idle timer', async (t) 
   await waitFor(
     () => fake.state.continuous === true && fake.commands.at(-1) === ':INIT:CONT?'
   );
-  fake.garbleOnce('*OPC?');
-  await assert.rejects(adapter.startSweep(() => {}), /\*OPC\?/);
+  fake.garbleOnce(':INIT:CONT?', 1);
+  await assert.rejects(adapter.startSweep(() => {}));
   await waitFor(
     () => fake.state.continuous === true && fake.commands.at(-1) === ':INIT:CONT?'
   );
@@ -268,9 +277,9 @@ test('a reclaim that fails part-way is given back by the idle timer', async (t) 
   assert.equal(fake.state.stopHz, 108e6);
 });
 
-test('apply and restore wait out a user sweep longer than the reply timeout', async (t) => {
-  // *OPC? after :INIT:CONT OFF/ON waits for a 0.4 s sweep; replies time out
-  // after 150 ms, so only a sweep-time-based *OPC? timeout gets through
+test('apply and restore never wait on a user sweep longer than the reply timeout', async (t) => {
+  // a 0.4 s user sweep and replies that time out after 150 ms: taking over
+  // and giving back must not wait on the sweep at all
   const { fake, adapter, log, fatals } = await setup(t, {
     before: userSpan,
     fakeOptions: { sweepTimeS: 0.4 },
@@ -311,4 +320,32 @@ test('a throwing onFatal is logged, not thrown', async (t) => {
   };
   fake.dropConnections();
   await waitFor(() => log.some((l) => /onFatal threw: shell bug/.test(l)));
+});
+
+test('taking over a long sweep left running does not wait for it', async (t) => {
+  // 30 Hz over 146 MHz: ~49 s per sweep here (19 minutes on the analyzer),
+  // left running in single sweep by a session that never gave it back
+  const { fake, adapter, fatals } = await setup(t, {
+    fakeOptions: {
+      autoSweepTimeS: (st) =>
+        st.rbwAuto ? 0.02 : ((st.stopHz - st.startHz) / st.rbwHz ** 2) * 0.0003,
+    },
+    options: { maxSweepTimeMs: 200, opcSlackMs: 200 },
+    before: (f) => {
+      f.state.continuous = false;
+      f.state.startHz = 470e6;
+      f.state.stopHz = 616e6;
+      f.state.rbwAuto = false;
+      f.state.rbwHz = 30;
+      f.startSweep();
+    },
+  });
+  const t0 = Date.now();
+  const effective = await adapter.applyConfig({ ...SB_SPAN, rbwHz: 30 });
+  assert.equal(effective.rbwHz, 1000);
+  const box = {};
+  await adapter.startSweep(sweepInto(box));
+  await nextTrace(box);
+  assert.ok(Date.now() - t0 < 2000, `first trace after ${Date.now() - t0} ms`);
+  assert.equal(fatals(), 0);
 });

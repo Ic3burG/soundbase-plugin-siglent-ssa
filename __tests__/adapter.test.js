@@ -390,7 +390,9 @@ test('applyConfig: the one-time setup is applied', async () => {
   assert.equal(fake.state.detector, 'POS');
   assert.equal(fake.state.vbwAuto, true);
   assert.equal(fake.state.sweepTimeAuto, true);
-  const setups = fake.commands.filter((c) => c === ':INIT:CONT OFF').length;
+  const setups = fake.commands.filter(
+    (c, i) => c === ':INIT:CONT ON' && fake.commands[i + 1] === ':TRAC1:MODE WRIT'
+  ).length;
   assert.equal(setups, 1, 'setup runs once per open');
 });
 

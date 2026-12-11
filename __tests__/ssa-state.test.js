@@ -40,12 +40,15 @@ test('applyState writes in the safe order, continuous last', () =>
     const s = await readState(client);
     fake.commands.length = 0;
     await applyState(client, { ...s, rbwAuto: false, attenAuto: false });
+    await readState(client); // a query: every write before it has landed
     const at = (p) => fake.commands.findIndex((c) => c.startsWith(p));
     assert.ok(at(':SENS:POW:RF:GAIN:STAT') < at(':SENS:POW:RF:ATT'));
     assert.ok(at(':SENS:POW:RF:ATT') < at(':DISP:WIND:TRAC:Y:RLEV'));
     assert.ok(at(':TRAC1:MODE') < at(':INIT:CONT'));
-    assert.equal(fake.commands.at(-2).startsWith(':INIT:CONT'), true);
-    assert.equal(fake.commands.at(-1), '*OPC?');
+    const writes = fake.commands.filter((c) => !c.endsWith('?'));
+    assert.equal(writes.at(-1).startsWith(':INIT:CONT'), true);
+    // never *OPC?: in continuous sweep the SSA3021X hangs on it
+    assert.equal(fake.commands.includes('*OPC?'), false);
   }));
 
 test('ref level cap follows attenuation and preamp; preamp off keeps it', () =>

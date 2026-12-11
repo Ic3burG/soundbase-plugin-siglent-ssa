@@ -61,13 +61,22 @@ safe order and with continuous sweep last, when it gives the analyzer back
 - Replies: `:SENS:DET:TRAC1?` gives `POS`, `:TRAC1:MODE?` gives `WRIT`,
   booleans are `0`/`1`, numbers are like `-4.000000000E+01`.
 - A sweep can't be interrupted from outside: while `*OPC?` waits on one, the
-  instrument accepts a second TCP connection but doesn't answer on it. RBW
+  instrument accepts a second TCP connection but doesn't answer on it. When
+  the plugin takes over it switches continuous sweep on before changing
+  settings, so the sweep restarts with them instead of finishing a long one
+  left running (assumed, not yet checked on the instrument). RBW
   30 Hz over 157 MHz reports a 1136 s sweep, so the plugin keeps the auto
   sweep time at 5 s or less by widening the RBW.
 - Values of 9.9E37 or more mean "not a number" and are treated as missing.
-- `*OPC?` after a change of sweep mode (`:INIT:CONT`) may wait for the sweep
-  in progress, so its timeout is based on the sweep time (twice the longest,
-  plus slack), never the flat reply timeout. Measured: after `:INIT:CONT ON`
-  it answers in ~2 ms; after `:INIT:CONT OFF` mid-sweep it waits out that
+- **Never send `*OPC?` in continuous sweep.** The instrument never answers
+  it, and its command service then ignores every connection (it still
+  accepts TCP) until it is power-cycled; closing the socket does not clear
+  it. In single sweep `*OPC?` waits for the sweep in progress, however long.
+  The plugin therefore sends `*OPC?` only in its sweep loop, right after
+  `:INIT:CONT OFF` and its own `:INIT:IMM`, and confirms every other change
+  with a plain query, which is answered in any sweep mode. (In the first
+  limits check a `*OPC?` right after `:INIT:CONT ON` answered in ~2 ms; later
+  the same sequence never answered and needed a power cycle, so the plugin
+  never sends it.) After `:INIT:CONT OFF` mid-sweep `*OPC?` waits out that
   sweep. After `:INIT:IMM` it answers in 1.0-1.5x the reported sweep time
   (2.18 s sweep → 2.21 s; 48 ms → 72 ms), and `:TRAC:DATA? 1` takes ~8 ms.
