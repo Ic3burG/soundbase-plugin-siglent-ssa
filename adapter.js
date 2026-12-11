@@ -92,6 +92,10 @@ class SsaAdapter {
       idleRestoreMs: IDLE_RESTORE_MS,
       log: (m) => console.error('[siglent-ssa] ' + m),
       opcSlackMs: 5000,
+      // Longest sweep a live trace allows: nothing else reaches the analyzer
+      // while a sweep runs, so a narrow RBW on a wide span (minutes per sweep)
+      // would freeze the trace and every later change.
+      maxSweepTimeMs: 5000,
       replyTimeoutMs: undefined,
       ...options,
     };
@@ -459,9 +463,18 @@ class SsaAdapter {
       for (const [cmd, v] of order) await c.write(`${cmd} ${v}`);
 
       const rbwSet = Number.isFinite(desired.rbwHz);
+      let rbwSweepLimited = false;
       if (rbwSet) {
         await c.write(':SENS:BWID:RES:AUTO OFF');
         await c.write(`:SENS:BWID:RES ${Math.round(desired.rbwHz)}`);
+        // Clamp to an RBW that sweeps live: step up until a sweep fits.
+        const took = await c.number(':SENS:BWID:RES?');
+        for (const wider of l.rbwHz.filter((hz) => hz > took)) {
+          const sweepMs = (await c.number(':SENS:SWE:TIME?')) * 1000;
+          if (sweepMs <= this.options.maxSweepTimeMs) break;
+          await c.write(`:SENS:BWID:RES ${wider}`);
+          rbwSweepLimited = true;
+        }
       } else {
         await c.write(':SENS:BWID:RES:AUTO ON');
       }
@@ -511,6 +524,7 @@ class SsaAdapter {
       this.setupDone = true;
       this.desired = desired;
       this.effective = effective;
+      this.rbwSweepLimited = rbwSweepLimited;
       this.#reportWarnings();
       return effective;
     });
@@ -554,6 +568,17 @@ class SsaAdapter {
           message: `Ref level ${dbm(asked)} is outside the analyzer's range; the analyzer is at ${dbm(got)}.`,
         });
       }
+    }
+    const askedRbw = this.desired?.rbwHz;
+    const gotRbw = this.effective?.rbwHz;
+    if (this.rbwSweepLimited && Number.isFinite(askedRbw) && Number.isFinite(gotRbw)) {
+      const hz = (v) =>
+        v >= 1e6 ? `${v / 1e6} MHz` : v >= 1e3 ? `${v / 1e3} kHz` : `${v} Hz`;
+      warnings.push({
+        id: 'rbw-limited',
+        severity: 'info',
+        message: `RBW ${hz(askedRbw)} would take too long to sweep this span live; the analyzer is at ${hz(gotRbw)}. Narrow the span for a finer RBW.`,
+      });
     }
     try {
       this.onWarnings?.(warnings);

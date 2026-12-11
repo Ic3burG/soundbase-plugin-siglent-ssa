@@ -60,6 +60,10 @@ safe order and with continuous sweep last, when it gives the analyzer back
   plugin reports the -100 dBm datasheet floor).
 - Replies: `:SENS:DET:TRAC1?` gives `POS`, `:TRAC1:MODE?` gives `WRIT`,
   booleans are `0`/`1`, numbers are like `-4.000000000E+01`.
+- A sweep can't be interrupted from outside: while `*OPC?` waits on one, the
+  instrument accepts a second TCP connection but doesn't answer on it. RBW
+  30 Hz over 157 MHz reports a 1136 s sweep, so the plugin keeps the auto
+  sweep time at 5 s or less by widening the RBW.
 - Values of 9.9E37 or more mean "not a number" and are treated as missing.
 - `*OPC?` after a change of sweep mode (`:INIT:CONT`) may wait for the sweep
   in progress, so its timeout is based on the sweep time (twice the longest,

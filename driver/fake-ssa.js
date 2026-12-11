@@ -16,7 +16,13 @@ const sci = (v) =>
     .replace(/e([+-])(\d)$/, 'E$10$2')
     .replace(/e/, 'E');
 
-export async function startFakeSsa({ port = 0, sweepTimeS = 0.02, sweepOverrunS = 0 } = {}) {
+export async function startFakeSsa({
+  port = 0,
+  sweepTimeS = 0.02,
+  sweepOverrunS = 0,
+  // (state) => seconds: the sweep time the analyzer reports in auto sweep time
+  autoSweepTimeS = null,
+} = {}) {
   const state = {
     idn: 'Siglent Technologies,SSA3021X,SSA3XFAKE00001,3.2.2.5.1R1',
     startHz: 470e6,
@@ -146,6 +152,9 @@ export async function startFakeSsa({ port = 0, sweepTimeS = 0.02, sweepOverrunS 
           if (stuck.has(field) || rejected.delete(field)) return;
           state[field] = parse(arg ?? '');
           return;
+        }
+        if (key === ':SENS:SWE:TIME?' && autoSweepTimeS && state.sweepTimeAuto) {
+          return sci(autoSweepTimeS(state));
         }
         if (key.endsWith('?') && settings[key.slice(0, -1)]) {
           const [field] = settings[key.slice(0, -1)];

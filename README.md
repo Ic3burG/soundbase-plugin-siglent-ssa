@@ -48,6 +48,11 @@ Mac.
     with the preamp on (− 20 dB with it off), e.g. −40 dBm at 0 dB. On auto,
     the analyzer raises the attenuation for you, up to +10 dBm (preamp on) or
     +30 dBm (off).
+- RBW is kept to one the analyzer can sweep in 5 s or less. A narrow RBW
+  on a wide span can take many minutes per sweep (30 Hz over 157 MHz is about
+  19 minutes), and the trace and every change would wait for it. The plugin
+  steps the RBW up until a sweep fits and says so in a device notice; narrow
+  the span for a finer RBW.
 - Values the analyzer can't take are snapped to what it accepts. SoundBase
   shows the RBW, span and controls the analyzer really settled on. The ref
   level is the exception: SoundBase may keep showing the value you asked for

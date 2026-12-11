@@ -259,6 +259,48 @@ test('applyConfig: RBW snaps to a supported step and is echoed', async () => {
   assert.equal(res.body.rbwHz, 10_000);
 });
 
+test('applyConfig: an RBW too narrow to sweep live steps up until a sweep fits', async () => {
+  // Measured: RBW 30 Hz over 157 MHz is a 19-minute sweep, and nothing else
+  // reaches the analyzer while it runs. Sweep time here ~ span / RBW².
+  const slow = await startFakeSsa({
+    autoSweepTimeS: (st) =>
+      st.rbwAuto ? 0.05 : ((st.stopHz - st.startHz) / st.rbwHz ** 2) * 0.0065,
+  });
+  const adapter = createSpectrumAnalyzerAdapter(
+    {
+      id: `net:127.0.0.1:${slow.port}`,
+      transport: { kind: 'network', host: '127.0.0.1', port: slow.port },
+    },
+    {}
+  );
+  const reported = [];
+  adapter.onWarnings = (w) => reported.push(w);
+  try {
+    await adapter.open();
+    const wide = { startHz: 459_524_000, stopHz: 616_635_000 };
+    const effective = await adapter.applyConfig({ ...wide, rbwHz: 30 });
+    // 30 Hz → 1136 s, 100 Hz → 102 s, 300 Hz → 11 s, 1 kHz → 1 s: 1 kHz fits
+    assert.equal(effective.rbwHz, 1000);
+    assert.equal(slow.state.rbwHz, 1000);
+    assert.ok(effective.resolved.sweepTimeMs <= 5000);
+    const [w] = reported.at(-1);
+    assert.equal(w.id, 'rbw-limited');
+    assert.equal(w.severity, 'info');
+    assert.match(w.message, /30 Hz .*1 kHz/);
+    // a narrow span sweeps 30 Hz quickly: kept, and the notice clears
+    const narrow = await adapter.applyConfig({
+      startHz: 600_000_000,
+      stopHz: 600_100_000,
+      rbwHz: 30,
+    });
+    assert.equal(narrow.rbwHz, 30);
+    assert.deepEqual(reported.at(-1), []);
+  } finally {
+    await adapter.close();
+    await slow.close();
+  }
+});
+
 test('applyConfig: the ref level is limited by attenuation and preamp', async () => {
   // Measured on the SSA3021X: with manual attenuation the highest ref level is
   // attenuation − 40 dB with the preamp on (− 20 dB with it off). The shell
