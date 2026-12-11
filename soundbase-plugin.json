@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "siglent-ssa",
   "name": "Siglent SSA",
-  "version": "0.1.14",
+  "version": "0.1.0",
   "license": "MIT",
   "platforms": ["darwin-arm64", "darwin-x64"],
   "repository": "https://github.com/Ic3burG/soundbase-plugin-siglent-ssa",
@@ -55,7 +55,7 @@
       "id": "addresses",
       "type": "textinput",
       "label": "Analyzer addresses",
-      "help": "Comma-separated host or host:port, e.g. 10.0.0.169",
+      "help": "Comma-separated host or host:port, e.g. 192.168.1.50",
       "default": ""
     }
   ],

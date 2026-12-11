@@ -16,9 +16,9 @@ Network only, macOS only. No USB.
 Use either of these:
 
 - **Plugin settings → Analyzer addresses.** Enter the analyzer's IP, e.g.
-  `10.0.0.169`. Several analyzers are comma-separated, and a port other than
+  `192.168.1.50`. Several analyzers are comma-separated, and a port other than
   5025 is written `host:port`. SoundBase then lists the analyzer as
-  `SSA3021X (10.0.0.169)` in the live-scan device picker.
+  `SSA3021X (192.168.1.50)` in the live-scan device picker.
 - **Add a device by hand** with the analyzer's IP address (and port, 5025 by
   default).
 
