@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "siglent-ssa",
   "name": "Siglent SSA",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "platforms": ["darwin-arm64", "darwin-x64"],
   "repository": "https://github.com/Ic3burG/soundbase-plugin-siglent-ssa",

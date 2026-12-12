@@ -1,6 +1,6 @@
 {
   "name": "soundbase-plugin-siglent-ssa",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "SoundBase plugin for the Siglent SSA3021X spectrum analyzer.",
   "license": "MIT",
   "type": "module",
