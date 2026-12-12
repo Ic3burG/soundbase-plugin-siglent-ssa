@@ -56,7 +56,7 @@ export async function startFakeSsa({
     ':SENS:FREQ:STOP': ['stopHz', (a) => freq(Number(a))],
     ':SENS:BWID:RES': ['rbwHz', (a) => nearest(Number(a), limits.rbwHz)],
     ':SENS:BWID:RES:AUTO': ['rbwAuto', flag],
-    ':SENS:BWID:VID': ['vbwHz', (a) => nearest(Number(a), limits.rbwHz)],
+    ':SENS:BWID:VID': ['vbwHz', (a) => nearest(Number(a), limits.vbwHz)],
     ':SENS:BWID:VID:AUTO': ['vbwAuto', flag],
     ':SENS:SWE:TIME': ['sweepTimeS', Number],
     ':SENS:SWE:TIME:AUTO': ['sweepTimeAuto', flag],

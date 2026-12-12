@@ -94,7 +94,7 @@ test('address entries without a host or with a bad port are skipped', async () =
   }
 });
 
-test('open() reports capabilities and exactly the two controls', async () => {
+test('open() reports capabilities and exactly the three controls', async () => {
   // The shell opens the device before applyConfig runs; the capabilities below
   // prove open() happened, so the stub's response status is not asserted.
   await request('POST', `${DEVICE_PATH}/configuration`, {
@@ -105,7 +105,7 @@ test('open() reports capabilities and exactly the two controls', async () => {
   assert.ok(caps, 'capabilities appear once the device is opened');
   assert.deepEqual(
     caps.controls.map((c) => c.id),
-    ['preamp', 'attenDb']
+    ['preamp', 'attenDb', 'vbw']
   );
   assert.equal(caps.maxFrequencyHz, 2_100_000_000);
   assert.equal(caps.minFrequencyHz, 9_000);
@@ -117,6 +117,10 @@ test('open() reports capabilities and exactly the two controls', async () => {
   assert.equal(atten.max, 51);
   assert.equal(atten.step, 1);
   assert.equal(atten.unit, 'dB');
+  const vbw = caps.controls[2];
+  assert.equal(vbw.type, 'dropdown');
+  assert.equal(vbw.default, 'auto');
+  assert.deepEqual(vbw.choices.map((c) => c.id), ['auto', 'div10', 'div100']);
 });
 
 test('discovery does not probe an address that is already open', async () => {
@@ -298,6 +302,142 @@ test('applyConfig: an RBW too narrow to sweep live steps up until a sweep fits',
   } finally {
     await adapter.close();
     await slow.close();
+  }
+});
+
+// Measured: with a manual VBW a sweep takes about 1.36e-5 x span / VBW s.
+const vbwSweepTimeS = (st) =>
+  st.vbwAuto ? 0.02 : (1.36e-5 * (st.stopHz - st.startHz)) / st.vbwHz;
+
+const withVbwAnalyzer = async (options, fn) => {
+  const ssa = await startFakeSsa({ autoSweepTimeS: vbwSweepTimeS, ...options });
+  const adapter = directAdapter(ssa, {});
+  const reported = [];
+  adapter.onWarnings = (w) => reported.push(w);
+  try {
+    await adapter.open();
+    await fn({ ssa, adapter, reported });
+  } finally {
+    await adapter.close();
+    await ssa.close();
+  }
+};
+const NARROW = { startHz: 600_000_000, stopHz: 601_000_000 };
+
+test('VBW: RBW ÷ 10 and ÷ 100 set the VBW from the RBW', async () => {
+  await withVbwAnalyzer({}, async ({ ssa, adapter, reported }) => {
+    for (const [vbw, hz] of [['div10', 1000], ['div100', 100]]) {
+      const eff = await adapter.applyConfig({ ...NARROW, rbwHz: 10_000, controls: { vbw } });
+      assert.equal(ssa.state.vbwAuto, false);
+      assert.equal(ssa.state.vbwHz, hz);
+      assert.equal(eff.controls.vbw, vbw);
+      assert.equal(eff.resolved.vbwHz, hz);
+      assert.deepEqual(reported.at(-1), []);
+    }
+  });
+});
+
+test('VBW: the ratio follows an RBW changed later, and an auto RBW', async () => {
+  await withVbwAnalyzer({}, async ({ ssa, adapter }) => {
+    await adapter.applyConfig({ ...NARROW, rbwHz: 10_000, controls: { vbw: 'div10' } });
+    await adapter.applyConfig({ rbwHz: 30_000 });
+    assert.equal(ssa.state.vbwHz, 3000);
+    ssa.state.rbwHz = 100_000; // what the analyzer's auto RBW will come out as
+    await adapter.applyConfig({});
+    assert.equal(ssa.state.rbwAuto, true);
+    assert.equal(ssa.state.vbwHz, 10_000);
+  });
+});
+
+test('VBW: auto, or a cleared choice, returns the analyzer to auto', async () => {
+  await withVbwAnalyzer({}, async ({ ssa, adapter }) => {
+    for (const off of ['auto', null]) {
+      await adapter.applyConfig({ ...NARROW, rbwHz: 10_000, controls: { vbw: 'div10' } });
+      assert.equal(ssa.state.vbwAuto, false);
+      const eff = await adapter.applyConfig({ rbwHz: 10_000, controls: { vbw: off } });
+      assert.equal(ssa.state.vbwAuto, true);
+      assert.equal(eff.controls.vbw, 'auto');
+    }
+  });
+});
+
+test('VBW: an unknown choice is ignored and never reaches the analyzer', async () => {
+  await withVbwAnalyzer({}, async ({ ssa, adapter }) => {
+    await adapter.applyConfig({ ...NARROW, rbwHz: 10_000, controls: { vbw: 'div10' } });
+    for (const bad of ['10\n*RST', 'toString', 7, true]) {
+      const eff = await adapter.applyConfig({ rbwHz: 10_000, controls: { vbw: bad } });
+      assert.equal(eff.controls.vbw, 'div10');
+    }
+    assert.equal(ssa.commands.some((c) => c.includes('*RST')), false);
+  });
+});
+
+test('VBW: never goes below 10 Hz', async () => {
+  await withVbwAnalyzer({}, async ({ ssa, adapter }) => {
+    await adapter.applyConfig({
+      startHz: 600_000_000,
+      stopHz: 600_010_000,
+      rbwHz: 100,
+      controls: { vbw: 'div100' },
+    });
+    assert.equal(ssa.state.vbwHz, 10);
+    assert.equal(ssa.commands.includes(':SENS:BWID:VID 1'), false);
+  });
+});
+
+test('VBW: one too narrow to sweep live widens until a sweep fits, leaving the RBW', async () => {
+  await withVbwAnalyzer({}, async ({ ssa, adapter, reported }) => {
+    const wide = { startHz: 470e6, stopHz: 690e6, rbwHz: 10_000 };
+    // 100 Hz -> 30 s, 300 Hz -> 10 s, 1 kHz -> 3 s
+    const eff = await adapter.applyConfig({ ...wide, controls: { vbw: 'div100' } });
+    assert.equal(ssa.state.vbwHz, 1000);
+    assert.equal(eff.resolved.vbwHz, 1000);
+    assert.equal(eff.rbwHz, 10_000);
+    assert.ok(eff.resolved.sweepTimeMs <= 5000);
+    const [w, ...rest] = reported.at(-1);
+    assert.deepEqual(rest, []);
+    assert.equal(w.id, 'vbw-limited');
+    assert.equal(w.severity, 'info');
+    assert.match(w.message, /100 Hz .*1 kHz/);
+    // a later change must not take the narrow VBW's slow sweep for the RBW's
+    const again = await adapter.applyConfig({ rbwHz: 3000 });
+    assert.equal(again.rbwHz, 3000);
+    // zoomed in it fits, and the notice clears
+    await adapter.applyConfig({ ...NARROW, rbwHz: 10_000 });
+    assert.equal(ssa.state.vbwHz, 100);
+    assert.deepEqual(reported.at(-1), []);
+  });
+});
+
+test('VBW: goes back to auto when nothing narrower than the RBW sweeps live', async () => {
+  await withVbwAnalyzer({}, async ({ ssa, adapter, reported }) => {
+    // 300 Hz -> 10 s; the next step up is the RBW itself
+    const eff = await adapter.applyConfig({
+      startHz: 470e6,
+      stopHz: 690e6,
+      rbwHz: 1000,
+      controls: { vbw: 'div10' },
+    });
+    assert.equal(ssa.state.vbwAuto, true);
+    assert.equal(eff.rbwHz, 1000);
+    assert.match(reported.at(-1)[0].message, /100 Hz .*auto/);
+  });
+});
+
+test('VBW: the user\'s own VBW comes back when the analyzer is given back', async () => {
+  const ssa = await startFakeSsa();
+  Object.assign(ssa.state, { vbwAuto: false, vbwHz: 30_000 });
+  const adapter = directAdapter(ssa, {});
+  try {
+    await adapter.open();
+    await adapter.applyConfig({ ...NARROW, rbwHz: 10_000, controls: { vbw: 'div100' } });
+    assert.equal(ssa.state.vbwHz, 100);
+    await adapter.close();
+    assert.equal(ssa.state.vbwAuto, false);
+    assert.equal(ssa.state.vbwHz, 30_000);
+  } finally {
+    await adapter.close();
+    await ssa.close();
   }
 });
 
