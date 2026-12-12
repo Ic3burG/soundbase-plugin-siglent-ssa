@@ -6,6 +6,8 @@ const LIMITS = {
     minFrequencyHz: 9_000,
     maxFrequencyHz: 2_100_000_000,
     rbwHz: [10, 30, 100, 300, 1000, 3000, 10000, 30000, 100000, 300000, 1000000],
+    // Steps the plugin uses; it never needs a VBW above the widest RBW.
+    vbwHz: [10, 30, 100, 300, 1000, 3000, 10000, 30000, 100000, 300000, 1000000],
     minRefLevelDbm: -100,
     maxRefLevelDbm: 30,
     // Highest ref level: with manual attenuation, the attenuation minus this
@@ -28,6 +30,7 @@ export function modelLimits(model) {
   return {
     ...l,
     rbwHz: [...l.rbwHz],
+    vbwHz: [...l.vbwHz],
     refHeadroomDb: { ...l.refHeadroomDb },
     autoAttenMaxRefLevelDbm: { ...l.autoAttenMaxRefLevelDbm },
   };

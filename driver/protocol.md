@@ -25,8 +25,8 @@ come back as `%.9E`; on/off settings as `1` / `0` (`ON` / `OFF` is accepted).
 | `:SENS:FREQ:STAR` / `:SENS:FREQ:STOP` | Hz | span edges |
 | `:SENS:BWID:RES` | Hz | RBW, snapped to the nearest step |
 | `:SENS:BWID:RES:AUTO` | `ON` / `OFF` | RBW auto |
-| `:SENS:BWID:VID` | Hz | VBW (restore only) |
-| `:SENS:BWID:VID:AUTO` | `ON` / `OFF` | VBW auto; on while SoundBase sweeps |
+| `:SENS:BWID:VID` | Hz | VBW, when a fraction of the RBW is chosen |
+| `:SENS:BWID:VID:AUTO` | `ON` / `OFF` | VBW auto; on while SoundBase sweeps unless a VBW is chosen |
 | `:SENS:SWE:TIME` | s | sweep time; read for the `*OPC?` timeout |
 | `:SENS:SWE:TIME:AUTO` | `ON` / `OFF` | sweep time auto; on while SoundBase sweeps |
 | `:DISP:WIND:TRAC:Y:RLEV` | dBm | reference level |
@@ -67,6 +67,10 @@ safe order and with continuous sweep last, when it gives the analyzer back
   left running (assumed, not yet checked on the instrument). RBW
   30 Hz over 157 MHz reports a 1136 s sweep, so the plugin keeps the auto
   sweep time at 5 s or less by widening the RBW.
+- With a manual VBW a sweep takes about 1.36e-5 x span / VBW seconds,
+  whatever the RBW (measured: 220 MHz at 1 kHz → 2.9 s, at 300 Hz → 8.8 s).
+  The plugin widens the VBW to stay at 5 s or less. It puts the VBW on auto
+  before choosing the RBW, so a slow VBW doesn't get the RBW widened.
 - Values of 9.9E37 or more mean "not a number" and are treated as missing.
 - **Never send `*OPC?` in continuous sweep.** The instrument never answers
   it, and its command service then ignores every connection (it still

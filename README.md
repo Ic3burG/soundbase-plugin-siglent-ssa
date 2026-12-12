@@ -39,7 +39,7 @@ Mac.
 - Each trace is a complete single sweep, so the right-hand part of the trace
   never freezes. SoundBase does max hold and averaging; the analyzer runs
   clear/write with the positive-peak detector.
-- Two controls beside RBW:
+- Three controls beside RBW:
   - **Preamp**, on by default. Lowers the noise floor from about −101 to
     −110 dBm. Turn it off near strong transmitters.
   - **Input attenuation**, empty for auto. Raise it if strong local
@@ -48,6 +48,11 @@ Mac.
     with the preamp on (− 20 dB with it off), e.g. −40 dBm at 0 dB. On auto,
     the analyzer raises the attenuation for you, up to +10 dBm (preamp on) or
     +30 dBm (off).
+  - **VBW**, auto by default, or RBW ÷ 10 or ÷ 100. A narrower VBW smooths the
+    noise so weak steady carriers stand out. It also makes sweeps slower (about
+    3 s for 220 MHz at 1 kHz) and can show short bursts weaker than they are,
+    so use it zoomed in and leave it on auto otherwise. Like the RBW, it is
+    widened until a sweep takes 5 s or less, with a device notice.
 - RBW is kept to one the analyzer can sweep in 5 s or less. A narrow RBW
   on a wide span can take many minutes per sweep (30 Hz over 157 MHz is about
   19 minutes), and the trace and every change would wait for it. The plugin

@@ -12,6 +12,12 @@ export const IDLE_RESTORE_MS = 10_000;
 
 const DEFAULT_PORT = 5025;
 
+/** VBW choices: the RBW divided by this; 'auto' leaves it to the analyzer. */
+const VBW_DIVISORS = new Map([['div10', 10], ['div100', 100]]);
+
+const formatHz = (v) =>
+  v >= 1e6 ? `${v / 1e6} MHz` : v >= 1e3 ? `${v / 1e3} kHz` : `${v} Hz`;
+
 /**
  * Sessions open or opening, by "host:port" (device ids can be host-chosen,
  * so the address is the key). Each holds a promise of the model once it is
@@ -215,6 +221,20 @@ class SsaAdapter {
             step: l.attenStepDb,
             help: 'Empty = auto. Raise it if strong local transmitters overload the analyzer.',
           },
+          {
+            // A control rather than the contract's vbwHz: the shell can't set
+            // that back to auto, and echoes the requested value, not the real one.
+            id: 'vbw',
+            type: 'dropdown',
+            label: 'VBW',
+            default: 'auto',
+            choices: [
+              { id: 'auto', label: 'Auto' },
+              { id: 'div10', label: 'RBW ÷ 10' },
+              { id: 'div100', label: 'RBW ÷ 100' },
+            ],
+            help: 'Narrower smooths the noise so weak steady carriers stand out, but sweeps slower and can show short bursts too low.',
+          },
         ],
       },
       identity: {
@@ -251,6 +271,8 @@ class SsaAdapter {
               )
             );
     }
+    if (ctl.vbw === null || ctl.vbw === 'auto') desired.controls.vbw = 'auto';
+    else if (VBW_DIVISORS.has(ctl.vbw)) desired.controls.vbw = ctl.vbw;
     return this.#serial(async () => {
       try {
         // Given back to the user: apply for real (only the analyzer can say
@@ -457,7 +479,6 @@ class SsaAdapter {
         await c.write(':INIT:CONT ON');
         await c.write(':TRAC1:MODE WRIT');
         await c.write(':SENS:DET:TRAC1 POS');
-        await c.write(':SENS:BWID:VID:AUTO ON');
         await c.write(':SENS:SWE:TIME:AUTO ON');
       }
 
@@ -474,6 +495,9 @@ class SsaAdapter {
           : [[':SENS:FREQ:STAR', startHz], [':SENS:FREQ:STOP', stopHz]];
       for (const [cmd, v] of order) await c.write(`${cmd} ${v}`);
 
+      // Auto while the RBW is chosen, so a narrow VBW from before doesn't slow
+      // the sweep and get the RBW widened for it.
+      await c.write(':SENS:BWID:VID:AUTO ON');
       const rbwSet = Number.isFinite(desired.rbwHz);
       let rbwSweepLimited = false;
       if (rbwSet) {
@@ -490,6 +514,7 @@ class SsaAdapter {
       } else {
         await c.write(':SENS:BWID:RES:AUTO ON');
       }
+      const vbwLimited = await this.#applyVbw(desired.controls.vbw);
 
       const { preamp, attenDb } = desired.controls;
       if (preamp !== undefined) {
@@ -521,7 +546,9 @@ class SsaAdapter {
         attenDb: (await c.bool(':SENS:POW:RF:ATT:AUTO?'))
           ? null
           : await c.number(':SENS:POW:RF:ATT?'),
+        vbw: desired.controls.vbw ?? 'auto',
       };
+      resolved.vbwHz = await c.number(':SENS:BWID:VID?');
       resolved.sweepTimeMs = Math.round((await c.number(':SENS:SWE:TIME?')) * 1000);
       effective.resolved = resolved;
       // Single sweep from here; the sweep in progress (ours, at most
@@ -538,9 +565,37 @@ class SsaAdapter {
       this.desired = desired;
       this.effective = effective;
       this.rbwSweepLimited = rbwSweepLimited;
+      this.vbwLimited = vbwLimited;
       this.#reportWarnings();
       return effective;
     });
+  }
+
+  /**
+   * Set the VBW to the chosen fraction of the RBW in force, widened until a
+   * sweep fits maxSweepTimeMs, or left on auto when nothing narrower than the
+   * RBW fits. Expects the VBW on auto and the client lock held. Returns null,
+   * or what was asked for and used when it had to be widened.
+   */
+  async #applyVbw(choice) {
+    const divisor = VBW_DIVISORS.get(choice);
+    if (!divisor) return null;
+    const c = this.client;
+    const steps = this.limits.vbwHz;
+    const rbwHz = await c.number(':SENS:BWID:RES?');
+    const askedHz = Math.max(steps[0], Math.round(rbwHz / divisor));
+    const narrower = steps.filter((hz) => hz >= askedHz && hz < rbwHz);
+    if (narrower.length === 0) return null; // already as narrow as it goes
+    await c.write(':SENS:BWID:VID:AUTO OFF');
+    for (const hz of narrower) {
+      await c.write(`:SENS:BWID:VID ${hz}`);
+      const sweepMs = (await c.number(':SENS:SWE:TIME?')) * 1000;
+      if (sweepMs <= this.options.maxSweepTimeMs) {
+        return hz === askedHz ? null : { askedHz, usedHz: hz };
+      }
+    }
+    await c.write(':SENS:BWID:VID:AUTO ON');
+    return { askedHz, usedHz: null };
   }
 
   /**
@@ -585,12 +640,18 @@ class SsaAdapter {
     const askedRbw = this.desired?.rbwHz;
     const gotRbw = this.effective?.rbwHz;
     if (this.rbwSweepLimited && Number.isFinite(askedRbw) && Number.isFinite(gotRbw)) {
-      const hz = (v) =>
-        v >= 1e6 ? `${v / 1e6} MHz` : v >= 1e3 ? `${v / 1e3} kHz` : `${v} Hz`;
       warnings.push({
         id: 'rbw-limited',
         severity: 'info',
-        message: `RBW ${hz(askedRbw)} would take too long to sweep this span live; the analyzer is at ${hz(gotRbw)}. Narrow the span for a finer RBW.`,
+        message: `RBW ${formatHz(askedRbw)} would take too long to sweep this span live; the analyzer is at ${formatHz(gotRbw)}. Narrow the span for a finer RBW.`,
+      });
+    }
+    if (this.vbwLimited) {
+      const { askedHz, usedHz } = this.vbwLimited;
+      warnings.push({
+        id: 'vbw-limited',
+        severity: 'info',
+        message: `VBW ${formatHz(askedHz)} would take too long to sweep this span live; the analyzer is at ${usedHz === null ? 'auto' : formatHz(usedHz)}. Narrow the span for a finer VBW.`,
       });
     }
     try {
