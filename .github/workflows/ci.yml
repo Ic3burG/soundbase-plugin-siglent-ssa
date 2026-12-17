@@ -73,3 +73,66 @@ jobs:
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
       - name: Boot, handshake, and serve a trace
         run: npm run smoke
+
+  # The release zip itself, run the way SoundBase Desktop runs it. Nobody has
+  # to own a Windows machine for `win32-x64` in the manifest to be tested: the
+  # zip is unpacked into a folder like SoundBase's (spaces included) and its
+  # entrypoint is spawned by SoundBase's own runtime, Electron as Node, against
+  # the fake analyzer.
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci && npm prune --omit=dev --no-save
+      - run: npm run pack:release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plugin-zip
+          path: dist/*.zip
+
+  packed:
+    needs: pack
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    env:
+      # the version in SoundBase Desktop 2.28.0
+      ELECTRON_VERSION: 43.8.12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v7
+        with:
+          name: plugin-zip
+          path: zip
+      - name: Unpack into a folder like SoundBase's, and fetch its runtime
+        shell: pwsh
+        run: |
+          $plugins = Join-Path $env:RUNNER_TEMP 'SoundBase Desktop' 'plugins'
+          Expand-Archive (Get-Item zip/*.zip) $plugins
+          $dir = (Get-ChildItem $plugins -Directory).FullName
+          $tool = Join-Path $env:RUNNER_TEMP 'electron'
+          New-Item -ItemType Directory $tool | Out-Null
+          npm install --prefix $tool "electron@$env:ELECTRON_VERSION"
+          node (Join-Path $tool 'node_modules/electron/install.js')
+          $exec = node -p "require(process.argv[1])" (Join-Path $tool 'node_modules/electron')
+          "SSA_PLUGIN_DIR=$dir" >> $env:GITHUB_ENV
+          "SSA_PLUGIN_EXEC=$exec" >> $env:GITHUB_ENV
+      - name: Scan, stop and crash it the way SoundBase does
+        shell: bash
+        run: |
+          echo "plugin:  $SSA_PLUGIN_DIR"
+          echo "runtime: $SSA_PLUGIN_EXEC"
+          test -f "$SSA_PLUGIN_EXEC"
+          ELECTRON_RUN_AS_NODE=1 "$SSA_PLUGIN_EXEC" -p "[process.platform, process.arch, process.versions.electron, process.version].join(' ')" | cat
+          node --test __tests__/host-process.test.js

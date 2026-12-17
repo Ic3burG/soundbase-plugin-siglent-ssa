@@ -4,7 +4,7 @@
   "name": "Siglent SSA",
   "version": "0.2.0",
   "license": "MIT",
-  "platforms": ["darwin-arm64", "darwin-x64"],
+  "platforms": ["darwin-arm64", "darwin-x64", "win32-x64"],
   "repository": "https://github.com/Ic3burG/soundbase-plugin-siglent-ssa",
   "maintainers": [
     {
@@ -19,7 +19,7 @@
   },
   "runtime": {
     "type": "node",
-    "entrypoint": "main.js"
+    "entrypoint": "plugin.js"
   },
   "deployment": ["managed"],
   "template": {

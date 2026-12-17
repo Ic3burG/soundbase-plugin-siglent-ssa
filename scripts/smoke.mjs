@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Boot the plugin the way SoundBase does and check it answers.
 //
-// Unit tests import your adapter. This does not: it spawns `main.js` as a
-// child process, reads the stdout handshake, and talks HTTP — the same three
+// Unit tests import your adapter. This does not: it spawns the manifest's
+// entrypoint as a child process, reads the stdout handshake, and talks HTTP — the same three
 // things the host does. A plugin whose tests pass but whose handshake never
 // arrives is invisible to SoundBase, and the symptom is "my plugin does not
 // appear" with nothing in any log to explain it.
@@ -13,13 +13,19 @@
 // proven, and those are the parts that break silently.
 
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const HANDSHAKE = 'SB_PLUGIN_READY ';
 const BOOT_TIMEOUT_MS = 20_000;
 const TRACE_TIMEOUT_MS = 15_000;
 
-const main = fileURLToPath(new URL('../main.js', import.meta.url));
+const manifest = JSON.parse(
+  readFileSync(new URL('../soundbase-plugin.json', import.meta.url), 'utf8')
+);
+const main = fileURLToPath(
+  new URL(`../${manifest.runtime.entrypoint}`, import.meta.url)
+);
 const ok = (msg) => process.stdout.write(`  ok    ${msg}\n`);
 const skip = (msg) => process.stdout.write(`  skip  ${msg}\n`);
 
